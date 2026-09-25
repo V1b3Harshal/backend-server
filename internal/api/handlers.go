@@ -85,6 +85,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 
 	cacheKey := fmt.Sprintf("search:%s:%s", targetProv, query)
 	if cached, ok := s.getCache(cacheKey); ok {
+		GlobalTelemetry.Log("backend", "INFO", "Search", fmt.Sprintf("Cache HIT query='%s' prov=%s", query, targetProv), nil)
 		jsonResponse(w, http.StatusOK, cached)
 		return
 	}
@@ -120,6 +121,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		"results": results,
 		"count":   len(results),
 	}
+	GlobalTelemetry.Log("backend", "INFO", "Search", fmt.Sprintf("Resolved query='%s' prov=%s count=%d", query, targetProv, len(results)), nil)
 	if len(results) > 0 {
 		s.setCache(cacheKey, respPayload, 30*time.Minute)
 	}
@@ -156,10 +158,12 @@ func (s *Server) HandleInfo(w http.ResponseWriter, r *http.Request) {
 
 	details, err := p.GetDetails(infoCtx, id)
 	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "Info", fmt.Sprintf("Failed info id=%s: %v", id, err), nil)
 		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("failed fetching details: %v", err))
 		return
 	}
 
+	GlobalTelemetry.Log("backend", "INFO", "Info", fmt.Sprintf("Resolved info id=%s title='%s' eps=%d", id, details.Title, len(details.Episodes)), nil)
 	if details != nil && details.Title != "" {
 		s.setCache(cacheKey, details, 1*time.Hour)
 	}
@@ -195,10 +199,12 @@ func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 
 	res, err := p.Resolve(resolveCtx, id, title)
 	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "Resolve", fmt.Sprintf("Failed resolve id=%s title='%s': %v", id, title, err), nil)
 		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("resolution failed: %v", err))
 		return
 	}
 
+	GlobalTelemetry.Log("backend", "INFO", "Resolve", fmt.Sprintf("Resolved streams id=%s title='%s' sources=%d", id, title, len(res.Sources)), nil)
 	if res != nil && len(res.Sources) > 0 {
 		s.setCache(cacheKey, res, 2*time.Hour)
 	}
@@ -212,8 +218,14 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/search", s.HandleSearch)
 	mux.HandleFunc("/v1/info", s.HandleInfo)
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
-
-	// Backward-compatible endpoints for HRSL-Next worker architecture
+	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.HandleIngestTelemetry(w, r)
+		} else {
+			s.HandleGetTelemetry(w, r)
+		}
+	})
+	mux.HandleFunc("/v1/logs", s.HandlePlainLogs)
 	mux.HandleFunc("/api/cookie", s.HandleLegacyCookie)
 	mux.HandleFunc("/api/search", s.HandleLegacySearch)
 	mux.HandleFunc("/api/post", s.HandleLegacyPost)

@@ -36,23 +36,53 @@ export default {
         status: 204,
         headers: {
           "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
           "Access-Control-Allow-Headers": "Authorization, X-App-Timestamp, X-App-Signature, Content-Type, Accept",
         },
       });
     }
 
-    if (request.method !== "GET") {
-      return new Response(JSON.stringify({ error: "Method not allowed" }), {
-        status: 405,
+    // Health check endpoint
+    if (url.pathname === "/health" || url.pathname === "/ping") {
+      return new Response(JSON.stringify({ status: "edge-ok", timestamp: Date.now() }), {
+        status: 200,
         headers: { "Content-Type": "application/json" },
       });
     }
 
-    // Health check endpoint (always accessible for keepalive & monitoring)
-    if (url.pathname === "/health" || url.pathname === "/ping") {
-      return new Response(JSON.stringify({ status: "edge-ok", timestamp: Date.now() }), {
-        status: 200,
+    const backendBase = (env.RENDER_BACKEND_URL || "https://backend-server-b3uo.onrender.com").replace(/\/+$/, "");
+    const targetURL = `${backendBase}${url.pathname}${url.search}`;
+
+    // Pass through telemetry and logs without requiring client HMAC signatures
+    const isTelemetryOrLogs = url.pathname.startsWith("/v1/telemetry") || url.pathname.startsWith("/v1/logs");
+
+    if (isTelemetryOrLogs) {
+      try {
+        const fReq = new Request(targetURL, {
+          method: request.method,
+          headers: request.headers,
+          body: request.method === "POST" ? request.body : undefined,
+        });
+        const res = await fetch(fReq);
+        return new Response(await res.text(), {
+          status: res.status,
+          headers: {
+            "Content-Type": res.headers.get("Content-Type") || "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return new Response(JSON.stringify({ error: "Telemetry proxy failed", details: msg }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+        });
+      }
+    }
+
+    if (request.method !== "GET") {
+      return new Response(JSON.stringify({ error: "Method not allowed" }), {
+        status: 405,
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -109,9 +139,6 @@ export default {
     if (cachedResponse) {
       return cachedResponse;
     }
-
-    const backendBase = (env.RENDER_BACKEND_URL || "https://backend-server-b3uo.onrender.com").replace(/\/+$/, "");
-    const targetURL = `${backendBase}${url.pathname}${url.search}`;
 
     try {
       const res = await fetch(targetURL, {
