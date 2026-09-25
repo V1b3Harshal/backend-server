@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -87,7 +88,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var results []core.SearchItem
+	results := make([]core.SearchItem, 0)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -99,7 +100,9 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		go func(prov provider.Provider) {
 			defer wg.Done()
 			items, err := prov.Search(r.Context(), query)
-			if err == nil && len(items) > 0 {
+			if err != nil {
+				log.Printf("[Search] Provider %s search failed: %v", prov.Name(), err)
+			} else if len(items) > 0 {
 				mu.Lock()
 				results = append(results, items...)
 				mu.Unlock()
@@ -108,12 +111,13 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wg.Wait()
-	s.setCache(cacheKey, results, 30*time.Minute)
-	jsonResponse(w, http.StatusOK, map[string]any{
+	respPayload := map[string]any{
 		"query":   query,
 		"results": results,
 		"count":   len(results),
-	})
+	}
+	s.setCache(cacheKey, respPayload, 30*time.Minute)
+	jsonResponse(w, http.StatusOK, respPayload)
 }
 
 // HandleInfo handles GET /v1/info?id={id}&provider={nf|hs|pv|disney}
