@@ -5,7 +5,7 @@ COPY go.mod go.sum* ./
 RUN go mod download || true
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o cncverse-service cmd/server/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o cncverse-service ./cmd/server/main.go
 
 FROM alpine:3.20
 
