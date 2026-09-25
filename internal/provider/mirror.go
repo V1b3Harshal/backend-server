@@ -154,65 +154,61 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 		})
 	}
 
-	if post.NextPageShow != nil && *post.NextPageShow == 1 && post.NextPageSeason != nil && *post.NextPageSeason != "" {
-		p.fetchRemainingEpisodes(ctx, id, post.Title, *post.NextPageSeason, cookieStr, details)
+	// Fetch seasons if present
+	if len(post.Season) > 1 {
+		for _, s := range post.Season {
+			if s.ID != "" && s.ID != id {
+				p.fetchSeasonEpisodes(ctx, id, post.Title, s.ID, cookieStr, details)
+			}
+		}
+	} else if post.NextPageShow != nil && *post.NextPageShow == 1 && post.NextPageSeason != nil && *post.NextPageSeason != "" {
+		p.fetchSeasonEpisodes(ctx, id, post.Title, *post.NextPageSeason, cookieStr, details)
 	}
 
 	return details, nil
 }
 
-func (p *BaseMirrorProvider) fetchRemainingEpisodes(
-	ctx context.Context, id, title, nextSeason string, cookieStr string, details *core.MediaDetails,
+func (p *BaseMirrorProvider) fetchSeasonEpisodes(
+	ctx context.Context, seriesId, title, seasonId string, cookieStr string, details *core.MediaDetails,
 ) {
-	page := 2
-	for page <= 20 {
-		epURL := fmt.Sprintf("%s%s%s&series=%s&t=%s&page=%d",
-			p.mainURL, p.epPath, url.QueryEscape(nextSeason), url.QueryEscape(id), url.QueryEscape(title), page)
+	epURL := fmt.Sprintf("%s%s%s&series=%s&t=%d&page=1",
+		p.mainURL, p.epPath, url.QueryEscape(seasonId), url.QueryEscape(seriesId), CurrentUnixTime())
 
-		req, err := http.NewRequestWithContext(ctx, "GET", epURL, nil)
-		if err != nil {
-			break
-		}
-		req.Header.Set("Cookie", cookieStr)
-		core.SetProviderHeaders(req, p.mainURL+"/home")
+	req, err := http.NewRequestWithContext(ctx, "GET", epURL, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Cookie", cookieStr)
+	core.SetProviderHeaders(req, p.mainURL+"/home")
 
-		resp, err := p.client.Do(req)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			if resp != nil {
-				resp.Body.Close()
-			}
-			break
+	resp, err := p.client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
 		}
+		return
+	}
 
-		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			break
-		}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return
+	}
 
-		var epData core.UpstreamEpisodesData
-		if err := json.Unmarshal(body, &epData); err != nil {
-			break
-		}
+	var epData core.UpstreamEpisodesData
+	if err := json.Unmarshal(body, &epData); err != nil {
+		return
+	}
 
-		for _, ep := range epData.Episodes {
-			sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
-			details.Episodes = append(details.Episodes, core.MediaEpisode{
-				ID:      ep.ID,
-				Title:   ep.Title,
-				Season:  sNum,
-				Episode: eNum,
-				Runtime: ep.Time,
-			})
-		}
-
-		if epData.NextPageShow != 1 || epData.NextPage <= page {
-			break
-		}
-		page = epData.NextPage
-		if epData.NextPageSeason != "" {
-			nextSeason = epData.NextPageSeason
-		}
+	for _, ep := range epData.Episodes {
+		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
+		details.Episodes = append(details.Episodes, core.MediaEpisode{
+			ID:      ep.ID,
+			Title:   ep.Title,
+			Season:  sNum,
+			Episode: eNum,
+			Runtime: ep.Time,
+		})
 	}
 }
 
@@ -249,7 +245,12 @@ func (p *BaseMirrorProvider) Resolve(ctx context.Context, id, title string) (*co
 
 	var playlist []core.UpstreamPlayListItem
 	if err := json.Unmarshal(body, &playlist); err != nil {
-		return nil, fmt.Errorf("failed parsing playlist JSON: %w (body: %s)", err, string(body))
+		var singleItem core.UpstreamPlayListItem
+		if err2 := json.Unmarshal(body, &singleItem); err2 == nil && len(singleItem.Sources) > 0 {
+			playlist = []core.UpstreamPlayListItem{singleItem}
+		} else {
+			return nil, fmt.Errorf("failed parsing playlist JSON: %w (body: %s)", err, string(body))
+		}
 	}
 
 	headers := BuildPlaylistHeadersMap(cookieStr, p.mainURL)
