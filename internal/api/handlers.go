@@ -151,13 +151,18 @@ func (s *Server) HandleInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	details, err := p.GetDetails(r.Context(), id)
+	infoCtx, infoCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer infoCancel()
+
+	details, err := p.GetDetails(infoCtx, id)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("failed fetching details: %v", err))
 		return
 	}
 
-	s.setCache(cacheKey, details, 1*time.Hour)
+	if details != nil && details.Title != "" {
+		s.setCache(cacheKey, details, 1*time.Hour)
+	}
 	jsonResponse(w, http.StatusOK, details)
 }
 
