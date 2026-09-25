@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"cncverse-service/internal/api"
+	"cncverse-service/internal/client"
+	"cncverse-service/internal/config"
+	"cncverse-service/internal/provider"
+)
+
+func main() {
+	cfg := config.Load()
+	log.Printf("[Main] Starting CNC Verse CDN Resolver on port %s", cfg.Port)
+	log.Printf("[Main] Target base URL: %s, UserVer URL: %s", cfg.MainURL, cfg.UserVerURL)
+
+	// Context for graceful shutdown and background tasks
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Initial proxy setup
+	var initialProxies = cfg.Proxies
+	if len(initialProxies) == 0 {
+		log.Println("[Main] No static proxies provided, fetching live proxies from Webshare API...")
+		fetched, err := client.FetchWebshareProxies(ctx, cfg.WebshareTokens)
+		if err == nil && len(fetched) > 0 {
+			initialProxies = fetched
+			log.Printf("[Main] Successfully loaded %d proxies from Webshare API", len(initialProxies))
+		} else {
+			log.Printf("[Main] Warning: Webshare API fetch failed (%v), starting without proxies", err)
+		}
+	}
+
+	httpClient := client.NewHttpClient(initialProxies)
+	sessionMgr := client.NewSessionManager(httpClient, cfg.MainURL, cfg.UserVerURL)
+
+	// Start background proxy refresher if Webshare tokens are available (refresh every 30m)
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				log.Println("[ProxyRefresher] Refreshing proxies from Webshare API...")
+				fresh, err := client.FetchWebshareProxies(ctx, cfg.WebshareTokens)
+				if err == nil && len(fresh) > 0 {
+					httpClient.UpdateProxies(fresh)
+					log.Printf("[ProxyRefresher] Updated proxy pool with %d active proxies", len(fresh))
+				} else {
+					log.Printf("[ProxyRefresher] Failed refreshing proxies: %v", err)
+				}
+			}
+		}
+	}()
+
+	// Start background cookie keepalive loop
+	sessionMgr.StartKeepAlive(ctx)
+
+	// Initialize providers
+	nf := provider.NewNetflixProvider(cfg.MainURL, httpClient, sessionMgr)
+	hs := provider.NewHotStarProvider(cfg.MainURL, httpClient, sessionMgr)
+	pv := provider.NewPrimeVideoProvider(cfg.MainURL, httpClient, sessionMgr)
+	dp := provider.NewDisneyStudioProvider("disney", "DisneyM", cfg.MainURL, httpClient, sessionMgr)
+
+	provMap := map[string]provider.Provider{
+		"nf":     nf,
+		"hs":     hs,
+		"pv":     pv,
+		"dp":     dp,
+		"disney": dp,
+	}
+
+	server := api.NewServer(provMap)
+	httpHandler := server.SetupRoutes()
+
+	httpServer := &http.Server{
+		Addr:         ":" + cfg.Port,
+		Handler:      httpHandler,
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 60 * time.Second,
+		IdleTimeout:  120 * time.Second,
+	}
+
+	go func() {
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("[Main] Server error: %v", err)
+		}
+	}()
+
+	log.Printf("[Main] Server listening on :%s (active proxies: %d)", cfg.Port, httpClient.ProxyCount())
+
+	// Wait for OS shutdown signal
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	<-sigChan
+
+	log.Println("[Main] Shutting down gracefully...")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("[Main] Shutdown error: %v", err)
+	}
+	log.Println("[Main] Server stopped.")
+}
