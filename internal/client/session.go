@@ -86,39 +86,52 @@ func (s *SessionManager) GetCookie(ctx context.Context) (string, error) {
 
 // executeBypass implements the verbatim 3-step state machine from UtilsKt.bypass (Mobile generation)
 func (s *SessionManager) executeBypass(ctx context.Context) (string, error) {
-	// Crucial: Use a sticky client (tied to one proxy and retaining cookie jar) across all 3 steps
-	stickyClient := s.httpClient.CreateStickySession()
-
 	// Step 1: GET $mainUrl/mobile/home?app=1
-	homeURL := fmt.Sprintf("%s/mobile/home?app=1", s.mainURL)
-	req1, err := http.NewRequestWithContext(ctx, "GET", homeURL, nil)
-	if err != nil {
-		return "", err
-	}
-	core.SetMobileHomeHeaders(req1)
+	// Upstream net52.cc assigns role suffixes in data-addhash:
+	// ::su (super-user: unlocks post.php, episodes.php, and playlist.php)
+	// ::bg (background/limited: only unlocks search and playlist, blocks post.php with 'Invalid User')
+	// Try sticky sessions until we receive a privileged ::su addhash.
+	var stickyClient *http.Client
+	var addhash string
 
-	resp1, err := stickyClient.Do(req1)
-	if err != nil {
-		return "", fmt.Errorf("step 1 request failed: %w", err)
-	}
-	defer resp1.Body.Close()
+	for range 10 {
+		sc := s.httpClient.CreateStickySession()
+		homeURL := fmt.Sprintf("%s/mobile/home?app=1", s.mainURL)
+		req1, err := http.NewRequestWithContext(ctx, "GET", homeURL, nil)
+		if err != nil {
+			return "", err
+		}
+		core.SetMobileHomeHeaders(req1)
 
-	if resp1.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("step 1 returned HTTP %d", resp1.StatusCode)
+		resp1, err := sc.Do(req1)
+		if err != nil || resp1.StatusCode != http.StatusOK {
+			if resp1 != nil {
+				resp1.Body.Close()
+			}
+			continue
+		}
+
+		body1, err := io.ReadAll(resp1.Body)
+		resp1.Body.Close()
+		if err != nil {
+			continue
+		}
+
+		matches := addHashRegex.FindSubmatch(body1)
+		if len(matches) >= 2 {
+			candidate := string(matches[1])
+			stickyClient = sc
+			addhash = candidate
+			if strings.HasSuffix(candidate, "::su") {
+				log.Printf("[Session] Step 1 OK: extracted privileged addhash = %s", addhash)
+				break
+			}
+		}
 	}
 
-	body1, err := io.ReadAll(resp1.Body)
-	if err != nil {
-		return "", fmt.Errorf("step 1 failed reading body: %w", err)
-	}
-
-	matches := addHashRegex.FindSubmatch(body1)
-	if len(matches) < 2 {
+	if addhash == "" || stickyClient == nil {
 		return "", errors.New("step 1 failed: data-addhash attribute not found in response HTML")
 	}
-	addhash := string(matches[1])
-	log.Printf("[Session] Step 1 OK: extracted addhash = %s", addhash)
-
 	// Step 2: GET https://userver.net52.cc/?hee5=${addhash}&a=y&t=${Math.random()}
 	randVal := rand.Float64()
 	userverURL := fmt.Sprintf("%s/?hee5=%s&a=y&t=%f", s.userVerURL, url.QueryEscape(addhash), randVal)
