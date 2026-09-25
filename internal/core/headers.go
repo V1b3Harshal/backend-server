@@ -12,12 +12,25 @@ const (
 	// UA_A is the exact User-Agent used in UtilsKt.smali for mobile requests and verification
 	UA_A = "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
 
-	// UA_Browser is the standard browser User-Agent used in provider headers
-	UA_Browser = "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.7827.91 Safari/537.36 /OS.Gatu v3.0"
-
+	// UA_Browser default: genuine Realme Narzo 30 Pro 5G (RMX2117)
+	UA_Browser = "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0"
 	// UA_NewTV is the User-Agent used during resolveApiUrl
 	UA_NewTV = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.GatuNewTV v1.0"
 )
+
+// GenuineDeviceUAs contains verified real-world device fingerprints (Realme & Xiaomi)
+var GenuineDeviceUAs = []string{
+	// Realme Narzo 30 Pro 5G / Q2 (RMX2117)
+	"Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0",
+	// Xiaomi Redmi Note 12 Pro 5G (22101316G)
+	"Mozilla/5.0 (Linux; Android 13; 22101316G Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0",
+	// Xiaomi 13 Pro (2210132G)
+	"Mozilla/5.0 (Linux; Android 13; 2210132G Build/TKQ1.221114.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0",
+	// Realme GT Neo 5 (RMX3708)
+	"Mozilla/5.0 (Linux; Android 13; RMX3708 Build/TP1A.220905.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0",
+	// Xiaomi Redmi K60 / POCO F5 Pro (23013PC75G)
+	"Mozilla/5.0 (Linux; Android 13; 23013PC75G Build/TKQ1.221013.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0",
+}
 
 // SetNewTvBaseHeaders applies headers used for checknewtv.php resolution
 func SetNewTvBaseHeaders(req *http.Request) {
