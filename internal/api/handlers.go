@@ -190,14 +190,18 @@ func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, cached)
 		return
 	}
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer resolveCancel()
 
-	res, err := p.Resolve(r.Context(), id, title)
+	res, err := p.Resolve(resolveCtx, id, title)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("resolution failed: %v", err))
 		return
 	}
 
-	s.setCache(cacheKey, res, 2*time.Hour)
+	if res != nil && len(res.Sources) > 0 {
+		s.setCache(cacheKey, res, 2*time.Hour)
+	}
 	jsonResponse(w, http.StatusOK, res)
 }
 

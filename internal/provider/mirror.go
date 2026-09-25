@@ -135,6 +135,9 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 	if err := json.Unmarshal(body, &post); err != nil {
 		return nil, fmt.Errorf("failed parsing post details JSON: %w", err)
 	}
+	if post.Title == "" {
+		return nil, fmt.Errorf("upstream returned empty post or invalid session: %s", string(body))
+	}
 
 	details := &core.MediaDetails{
 		ID:       id,
@@ -258,8 +261,10 @@ func (p *BaseMirrorProvider) Resolve(ctx context.Context, id, title string) (*co
 	headers := BuildPlaylistHeadersMap(cookieStr, p.mainURL)
 
 	res := &core.ResolveResult{
-		Title:    title,
-		Provider: p.name,
+		Title:     title,
+		Provider:  p.name,
+		Sources:   make([]core.StreamSource, 0),
+		Subtitles: make([]core.StreamSubtitle, 0),
 	}
 
 	for _, item := range playlist {
