@@ -198,6 +198,11 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/info", s.HandleInfo)
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
 
+	// Backward-compatible endpoints for HRSL-Next worker architecture
+	mux.HandleFunc("/api/cookie", s.HandleLegacyCookie)
+	mux.HandleFunc("/api/search", s.HandleLegacySearch)
+	mux.HandleFunc("/api/post", s.HandleLegacyPost)
+	mux.HandleFunc("/api/streams", s.HandleLegacyStreams)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Global CORS headers
 		w.Header().Set("Access-Control-Allow-Origin", "*")
