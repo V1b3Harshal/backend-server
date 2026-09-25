@@ -1,0 +1,81 @@
+package core
+
+import "net/http"
+
+const (
+	// DefaultMainURL is the base URL configured in all four providers
+	DefaultMainURL = "https://net52.cc"
+
+	// UserVerURL is the userver handshake endpoint
+	UserVerURL = "https://userver.net52.cc"
+
+	// UA_A is the exact User-Agent used in UtilsKt.smali for mobile requests and verification
+	UA_A = "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
+
+	// UA_Browser is the standard browser User-Agent used in provider headers
+	UA_Browser = "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.7827.91 Safari/537.36 /OS.Gatu v3.0"
+
+	// UA_NewTV is the User-Agent used during resolveApiUrl
+	UA_NewTV = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.GatuNewTV v1.0"
+)
+
+// SetNewTvBaseHeaders applies headers used for checknewtv.php resolution
+func SetNewTvBaseHeaders(req *http.Request) {
+	req.Header.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	req.Header.Set("Pragma", "no-cache")
+	req.Header.Set("Expires", "0")
+	req.Header.Set("X-Requested-With", "NetmirrorNewTV v1.0")
+	req.Header.Set("User-Agent", UA_NewTV)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+}
+
+// SetMobileHomeHeaders applies headers for Step 1 of bypass (/mobile/home?app=1)
+func SetMobileHomeHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", UA_A)
+	req.Header.Set("X-Requested-With", "app.netmirror.netmirrornew")
+}
+
+// SetVerifyHeaders applies headers for Step 3 of bypass (/mobile/verify2.php)
+func SetVerifyHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", UA_A)
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+}
+
+// SetProviderHeaders applies the default provider request headers (e.g. search, post)
+func SetProviderHeaders(req *http.Request, referer string) {
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
+	req.Header.Set("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8")
+	req.Header.Set("Cache-Control", "max-age=0")
+	req.Header.Set("Connection", "keep-alive")
+	req.Header.Set("sec-ch-ua", `"Not(A:Brand";v="8", "Chromium";v="144", "Android WebView";v="144"`)
+	req.Header.Set("sec-ch-ua-mobile", "?1")
+	req.Header.Set("sec-ch-ua-platform", `"Android"`)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Sec-Fetch-User", "?1")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	req.Header.Set("User-Agent", UA_Browser)
+	req.Header.Set("X-Requested-With", "app.netmirror.netmirrornew")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+}
+
+// SetPlaylistHeaders applies the exact 13 headers constructed in loadLinks
+func SetPlaylistHeaders(req *http.Request, mainURL, cookieStr string) {
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8")
+	req.Header.Set("Connection", "keep-alive")
+	req.Header.Set("Cookie", cookieStr)
+	req.Header.Set("Referer", mainURL+"/mobile/home?app=1")
+	req.Header.Set("sec-ch-ua", `"Android WebView";v="149", "Chromium";v="149", "Not)A;Brand";v="24"`)
+	req.Header.Set("sec-ch-ua-mobile", "?0")
+	req.Header.Set("sec-ch-ua-platform", `"Android"`)
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("User-Agent", UA_Browser)
+	req.Header.Set("X-Requested-With", "app.netmirror.netmirrornew")
+}

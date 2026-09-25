@@ -1,0 +1,6 @@
+server
+*.exe
+*.log
+.env
+node_modules/
+dist/

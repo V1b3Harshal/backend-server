@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: cncverse-service
+    env: docker
+    plan: free
+    dockerfilePath: Dockerfile
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: NETMIRROR_BASE_URL
+        value: https://net52.cc
+      - key: USERVER_URL
+        value: https://userver.net52.cc
+      - key: WEBSHARE_PROXIES
+        sync: false
