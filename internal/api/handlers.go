@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -99,7 +100,10 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(prov provider.Provider) {
 			defer wg.Done()
-			items, err := prov.Search(r.Context(), query)
+			searchCtx, searchCancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer searchCancel()
+
+			items, err := prov.Search(searchCtx, query)
 			if err != nil {
 				log.Printf("[Search] Provider %s search failed: %v", prov.Name(), err)
 			} else if len(items) > 0 {
@@ -116,7 +120,9 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		"results": results,
 		"count":   len(results),
 	}
-	s.setCache(cacheKey, respPayload, 30*time.Minute)
+	if len(results) > 0 {
+		s.setCache(cacheKey, respPayload, 30*time.Minute)
+	}
 	jsonResponse(w, http.StatusOK, respPayload)
 }
 

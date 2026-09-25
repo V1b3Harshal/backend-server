@@ -64,6 +64,19 @@ func main() {
 	// Start background cookie keepalive loop
 	sessionMgr.StartKeepAlive(ctx)
 
+	// Proactively warm up session bypass handshake on startup
+	go func() {
+		log.Println("[Main] Warming up session cookie in background...")
+		warmCtx, warmCancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer warmCancel()
+		cookie, err := sessionMgr.GetCookie(warmCtx)
+		if err == nil {
+			log.Printf("[Main] Proactive warmup succeeded! Cookie: %s...", cookie[:15])
+		} else {
+			log.Printf("[Main] Proactive warmup warning: %v", err)
+		}
+	}()
+
 	// Initialize providers
 	nf := provider.NewNetflixProvider(cfg.MainURL, httpClient, sessionMgr)
 	hs := provider.NewHotStarProvider(cfg.MainURL, httpClient, sessionMgr)
