@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"io"
 	"net/http"
 	"net/url"
@@ -128,6 +129,7 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 	if err != nil {
 		return nil, err
 	}
+	log.Printf("[GetDetails] id: %s, post.php status: %d, body: %s", id, resp.StatusCode, string(body))
 
 	var post core.UpstreamPostData
 	if err := json.Unmarshal(body, &post); err != nil {
