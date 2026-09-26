@@ -47,3 +47,7 @@ func (p *DisneyStudioProvider) GetDetails(ctx context.Context, id string) (*core
 func (p *DisneyStudioProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
 	return p.BaseMirrorProvider.Resolve(ctx, id, title)
 }
+
+func (p *DisneyStudioProvider) GetFeed(ctx context.Context) (*core.FeedResponse, error) {
+	return p.BaseMirrorProvider.GetFeed(ctx)
+}

@@ -1,7 +1,6 @@
 package core
 
 // Upstream entity types matching smali entities exactly
-
 type UpstreamSearchResult struct {
 	ID    string `json:"id"`
 	Title string `json:"t"`
@@ -86,11 +85,11 @@ type SearchItem struct {
 }
 
 type MediaEpisode struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Season   int    `json:"season"`
-	Episode  int    `json:"episode"`
-	Runtime  string `json:"runtime,omitempty"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Season  int    `json:"season"`
+	Episode int    `json:"episode"`
+	Runtime string `json:"runtime,omitempty"`
 }
 
 type MediaDetails struct {
@@ -121,4 +120,17 @@ type ResolveResult struct {
 	Provider  string           `json:"provider"`
 	Sources   []StreamSource   `json:"sources"`
 	Subtitles []StreamSubtitle `json:"subtitles"`
+}
+
+// FeedSection represents a single dynamic category slider on the home feed
+type FeedSection struct {
+	Title string       `json:"title"`
+	Items []SearchItem `json:"items"`
+}
+
+// FeedResponse is the complete live dynamic feed for a provider
+type FeedResponse struct {
+	Provider string        `json:"provider"`
+	Featured *SearchItem   `json:"featured,omitempty"`
+	Sections []FeedSection `json:"sections"`
 }

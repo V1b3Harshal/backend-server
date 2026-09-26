@@ -17,9 +17,10 @@ type Provider interface {
 	Search(ctx context.Context, query string) ([]core.SearchItem, error)
 	GetDetails(ctx context.Context, id string) (*core.MediaDetails, error)
 	Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error)
+	GetFeed(ctx context.Context) (*core.FeedResponse, error)
 }
 
-// BuildCookieString formats cookies exactly as Mobile Kotlin collections joinToString
+// BuildCookieString constructs the upstream standard cookie string with t_hash_t and hd=on
 func BuildCookieString(tHash, ott, studio string) string {
 	parts := []string{
 		fmt.Sprintf("t_hash_t=%s", tHash),
@@ -32,7 +33,7 @@ func BuildCookieString(tHash, ott, studio string) string {
 	return strings.Join(parts, "; ")
 }
 
-// BuildPlaylistHeadersMap constructs the exact header map passed to ExtractorLink
+// BuildPlaylistHeadersMap constructs the exact header map passed to ExtractorLink in CS3
 func BuildPlaylistHeadersMap(cookieStr, mainURL string) map[string]string {
 	return map[string]string{
 		"Accept":             "*/*",
@@ -51,7 +52,7 @@ func BuildPlaylistHeadersMap(cookieStr, mainURL string) map[string]string {
 	}
 }
 
-// ExtractQuality derives resolution from video URL parameter (e.g. q=1080p -> 1080p)
+// ExtractQuality derives the resolution from a video URL parameter (e.g. q=1080p -> 1080p)
 func ExtractQuality(fileURL string) string {
 	u, err := url.Parse(fileURL)
 	if err == nil {
@@ -60,9 +61,11 @@ func ExtractQuality(fileURL string) string {
 			return q
 		}
 	}
-	if idx := strings.Index(fileURL, "q="); idx != -1 {
+	idx := strings.Index(fileURL, "q=")
+	if idx != -1 {
 		part := fileURL[idx+2:]
-		if end := strings.IndexAny(part, "&/?#"); end != -1 {
+		end := strings.IndexAny(part, "&/?# ")
+		if end != -1 {
 			return part[:end]
 		}
 		return part
@@ -70,7 +73,7 @@ func ExtractQuality(fileURL string) string {
 	return "auto"
 }
 
-// ParseEpisodeNumbers extracts numeric season and episode from strings like "S1", "E5"
+// ParseEpisodeNumbers extracts season and episode integers from upstream strings
 func ParseEpisodeNumbers(sStr, epStr string) (int, int) {
 	sClean := strings.TrimPrefix(strings.TrimSpace(sStr), "S")
 	epClean := strings.TrimPrefix(strings.TrimSpace(epStr), "E")
@@ -88,7 +91,7 @@ func ParseEpisodeNumbers(sStr, epStr string) (int, int) {
 	return season, episode
 }
 
-// CurrentUnixTime returns current timestamp in ms as used upstream (APIHolder.getUnixTime)
+// CurrentUnixTime returns the current timestamp upstream expects (APIHolder.getUnixTime)
 func CurrentUnixTime() int64 {
 	return time.Now().UnixMilli()
 }

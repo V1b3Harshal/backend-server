@@ -242,3 +242,8 @@ func (p *BaseMirrorProvider) fetchSeasonEpisodes(
 func (p *BaseMirrorProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
 	return ResolveWithPinnedPipeline(ctx, p.session, nil, p.mainURL, p.name, p.ott, id, title)
 }
+
+// GetFeed returns the live, dynamic homepage feed for this provider.
+func (p *BaseMirrorProvider) GetFeed(ctx context.Context) (*core.FeedResponse, error) {
+	return FetchHomeFeed(ctx, p.session, p.mainURL, p.name, p.ott, p.studio)
+}

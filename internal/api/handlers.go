@@ -254,6 +254,47 @@ func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, res)
 }
 
+// HandleFeed handles GET /v1/feed?provider={nf|pv|hs|dp}
+// Returns the live, dynamic upstream category sliders for the requested provider.
+func (s *Server) HandleFeed(w http.ResponseWriter, r *http.Request) {
+	provKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if provKey == "" {
+		provKey = "nf"
+	}
+
+	p, ok := s.providers[provKey]
+	if !ok {
+		p = s.providers["nf"]
+	}
+	if p == nil {
+		errorResponse(w, http.StatusBadRequest, "invalid or unconfigured provider")
+		return
+	}
+
+	cacheKey := fmt.Sprintf("feed:%s", p.Name())
+	if cached, ok := s.getCache(cacheKey); ok {
+		jsonResponse(w, http.StatusOK, cached)
+		return
+	}
+
+	feedCtx, feedCancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer feedCancel()
+
+	feed, err := p.GetFeed(feedCtx)
+	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "Feed", fmt.Sprintf("Failed fetching feed provider=%s: %v", provKey, err), nil)
+		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("failed fetching feed: %v", err))
+		return
+	}
+
+	GlobalTelemetry.Log("backend", "INFO", "Feed", fmt.Sprintf("Resolved genuine feed provider=%s sections=%d", provKey, len(feed.Sections)), nil)
+	if feed != nil && len(feed.Sections) > 0 {
+		s.setCache(cacheKey, feed, 30*time.Minute)
+	}
+
+	jsonResponse(w, http.StatusOK, feed)
+}
+
 // HandleHLSPlaylist handles GET /v1/hls/playlist.m3u8?id={id}&provider={prov}&q={quality}
 // Master request (no q): fetches master via pinned proxy, rewrites variants to backend relay URLs.
 // Child request (q given): fetches variant child playlist via pinned proxy, rewrites .woff segments to absolute CDN URLs.
@@ -359,6 +400,7 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/search", s.HandleSearch)
 	mux.HandleFunc("/v1/info", s.HandleInfo)
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
+	mux.HandleFunc("/v1/feed", s.HandleFeed)
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
 	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {

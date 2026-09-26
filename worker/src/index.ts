@@ -66,7 +66,7 @@ export default {
 		const isUnsignedPassThrough =
 			url.pathname.startsWith("/v1/telemetry") ||
 			url.pathname.startsWith("/v1/logs") ||
-			url.pathname.startsWith("/v1/hls");
+			url.pathname.startsWith("/v1/hls") || url.pathname.startsWith("/v1/feed");
 
 		if (isUnsignedPassThrough) {
 			try {
