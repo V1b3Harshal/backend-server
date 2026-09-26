@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"strings"
 	"time"
 )
 
@@ -81,12 +82,20 @@ func FetchWebshareProxies(ctx context.Context, tokens []string) ([]string, error
 			}
 
 			var accProxies []string
+			var fallbackProxies []string
 			for _, item := range result.Results {
 				if item.Valid && item.ProxyAddress != "" && item.Port > 0 {
 					proxyURL := fmt.Sprintf("http://%s:%s@%s:%d",
 						item.Username, item.Password, item.ProxyAddress, item.Port)
-					accProxies = append(accProxies, proxyURL)
+					if strings.EqualFold(item.CountryCode, "US") {
+						accProxies = append(accProxies, proxyURL)
+					} else {
+						fallbackProxies = append(fallbackProxies, proxyURL)
+					}
 				}
+			}
+			if len(accProxies) == 0 {
+				accProxies = fallbackProxies
 			}
 
 			mu.Lock()

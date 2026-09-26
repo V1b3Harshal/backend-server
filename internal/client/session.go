@@ -84,6 +84,15 @@ func (s *SessionManager) GetCookie(ctx context.Context) (string, error) {
 	return cookie, nil
 }
 
+// InvalidateCookie clears cached session cookie so the next call forces a fresh bypass
+func (s *SessionManager) InvalidateCookie() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cookieValue = ""
+	s.cookieTime = time.Time{}
+	log.Println("[Session] Session cookie explicitly invalidated")
+}
+
 // executeBypass implements the verbatim 3-step state machine from UtilsKt.bypass (Mobile generation)
 func (s *SessionManager) executeBypass(ctx context.Context) (string, error) {
 	// Step 1: GET $mainUrl/mobile/home?app=1

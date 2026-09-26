@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -129,12 +129,17 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("[GetDetails] id: %s, post.php status: %d, body: %s", id, resp.StatusCode, string(body))
+
+	bodyStr := string(body)
+	log.Printf("[GetDetails] id: %s, post.php status: %d, body: %s", id, resp.StatusCode, bodyStr)
+	if strings.Contains(bodyStr, "Invalid User") {
+		log.Printf("[GetDetails] Stale/mismatched cookie detected, invalidating...")
+		p.session.InvalidateCookie()
+	}
 
 	var post core.UpstreamPostData
-	if err := json.Unmarshal(body, &post); err != nil {
-		return nil, fmt.Errorf("failed parsing post details JSON: %w", err)
-	}
+	_ = json.Unmarshal(body, &post)
+
 	if post.Title == "" {
 		return &core.MediaDetails{
 			ID:       id,
@@ -178,7 +183,12 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 }
 
 func (p *BaseMirrorProvider) fetchSeasonEpisodes(
-	ctx context.Context, seriesId, title, seasonId string, cookieStr string, details *core.MediaDetails,
+	ctx context.Context,
+	seriesId string,
+	title string,
+	seasonId string,
+	cookieStr string,
+	details *core.MediaDetails,
 ) {
 	epURL := fmt.Sprintf("%s%s%s&series=%s&t=%d&page=1",
 		p.mainURL, p.epPath, url.QueryEscape(seasonId), url.QueryEscape(seriesId), CurrentUnixTime())
@@ -250,6 +260,12 @@ func (p *BaseMirrorProvider) Resolve(ctx context.Context, id, title string) (*co
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+
+	bodyStr := string(body)
+	if strings.Contains(bodyStr, "in=unknown") || strings.Contains(bodyStr, "Invalid User") {
+		log.Printf("[Resolve] 'in=unknown' or 'Invalid User' detected in playlist response, invalidating cookie...")
+		p.session.InvalidateCookie()
 	}
 
 	var playlist []core.UpstreamPlayListItem
