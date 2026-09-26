@@ -13,12 +13,12 @@ import (
 )
 
 var (
-	traySplitRegex  = regexp.MustCompile(`(?i)<div[^>]*class=["'][^"']*(?:tray-container|top10)["']`)
-	titleRegex      = regexp.MustCompile(`(?i)<h2[^>]*>(?:<a[^>]*>)?([^<]+)`)
-	altTitleRegex   = regexp.MustCompile(`(?i)<span[^>]*class=["'][^"']*title[^"']*["'][^>]*>([^<]+)`)
-	articleRegex    = regexp.MustCompile(`(?is)<article[^>]*>.*?</article>`)
-	dataPostRegex   = regexp.MustCompile(`(?i)data-post=["']([^"']+)["']`)
-	dataSrcRegex    = regexp.MustCompile(`(?i)data-src=["']([^"']+)["']`)
+	traySplitRegex   = regexp.MustCompile(`(?i)<div[^>]*class=["'][^"']*(?:tray-container|top10)["']`)
+	titleRegex       = regexp.MustCompile(`(?i)<h2[^>]*>(?:<a[^>]*>)?([^<]+)`)
+	altTitleRegex    = regexp.MustCompile(`(?i)<span[^>]*class=["'][^"']*title[^"']*["'][^>]*>([^<]+)`)
+	articleRegex     = regexp.MustCompile(`(?is)<article[^>]*>.*?</article>`)
+	dataPostRegex    = regexp.MustCompile(`(?i)data-post=["']([^"']+)["']`)
+	dataSrcRegex     = regexp.MustCompile(`(?i)data-src=["']([^"']+)["']`)
 	articleNameRegex = regexp.MustCompile(`(?i)(?:alt|title)=["']([^"']+)["']`)
 )
 
@@ -63,6 +63,7 @@ func FetchHomeFeed(
 }
 
 // ParseHomeFeedHTML parses raw netmirror /mobile/home HTML into structured categories.
+// Handles upstream's alternating title and article tray-container structure statefully.
 func ParseHomeFeedHTML(htmlText, provName, ott string) (*core.FeedResponse, error) {
 	chunks := traySplitRegex.Split(htmlText, -1)
 	if len(chunks) <= 1 {
@@ -70,29 +71,28 @@ func ParseHomeFeedHTML(htmlText, provName, ott string) (*core.FeedResponse, erro
 	}
 
 	var sections []core.FeedSection
-	seenIDs := make(map[string]bool)
+	currentTitle := "Featured"
 
 	for _, chunk := range chunks[1:] {
-		// Find Section Title
-		var sectionTitle string
+		// Update current section title if present in this chunk
 		if tMatch := titleRegex.FindStringSubmatch(chunk); len(tMatch) > 1 {
-			sectionTitle = strings.TrimSpace(tMatch[1])
+			candidate := strings.TrimSpace(tMatch[1])
+			if candidate != "" && !strings.HasPrefix(candidate, "+") {
+				currentTitle = cleanSectionTitle(candidate)
+			}
 		} else if sMatch := altTitleRegex.FindStringSubmatch(chunk); len(sMatch) > 1 {
-			sectionTitle = strings.TrimSpace(sMatch[1])
+			candidate := strings.TrimSpace(sMatch[1])
+			if candidate != "" && !strings.HasPrefix(candidate, "+") {
+				currentTitle = cleanSectionTitle(candidate)
+			}
 		}
 
-		if sectionTitle == "" || strings.HasPrefix(sectionTitle, "+") {
+		articles := articleRegex.FindAllString(chunk, -1)
+		if len(articles) == 0 {
 			continue
 		}
 
-		// Clean up section title
-		sectionTitle = strings.TrimSuffix(sectionTitle, ".")
-		sectionTitle = strings.TrimSuffix(sectionTitle, ".y")
-		sectionTitle = strings.TrimSpace(sectionTitle)
-
-		articles := articleRegex.FindAllString(chunk, -1)
 		var items []core.SearchItem
-
 		for _, a := range articles {
 			pMatch := dataPostRegex.FindStringSubmatch(a)
 			if len(pMatch) < 2 {
@@ -103,7 +103,7 @@ func ParseHomeFeedHTML(htmlText, provName, ott string) (*core.FeedResponse, erro
 				continue
 			}
 
-			// Extract poster URL
+			// Extract poster URL (fallback to canonical poster URL)
 			posterURL := fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", pid)
 			if sMatch := dataSrcRegex.FindStringSubmatch(a); len(sMatch) > 1 && strings.HasPrefix(sMatch[1], "http") {
 				posterURL = strings.TrimSpace(sMatch[1])
@@ -125,12 +125,11 @@ func ParseHomeFeedHTML(htmlText, provName, ott string) (*core.FeedResponse, erro
 				Type:      "0",
 				PosterURL: posterURL,
 			})
-			seenIDs[pid] = true
 		}
 
 		if len(items) > 0 {
 			sections = append(sections, core.FeedSection{
-				Title: sectionTitle,
+				Title: currentTitle,
 				Items: items,
 			})
 		}
@@ -146,4 +145,11 @@ func ParseHomeFeedHTML(htmlText, provName, ott string) (*core.FeedResponse, erro
 		Featured: featured,
 		Sections: sections,
 	}, nil
+}
+
+func cleanSectionTitle(raw string) string {
+	s := strings.TrimSuffix(raw, ".")
+	s = strings.TrimSuffix(s, ".y")
+	s = strings.TrimSpace(s)
+	return s
 }
