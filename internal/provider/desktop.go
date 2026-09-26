@@ -169,7 +169,7 @@ func (p *DesktopProvider) Resolve(ctx context.Context, id, title string) (*core.
 	req.Header.Set("Ott", p.ott)
 	req.Header.Set("Usertoken", "5b5dc5b4b392a15a1877518bb5575632::b0881b4d377ad6c15cafe38474b0d92b::1790264661::ni")
 
-	resp, err := p.client.DirectDo(req)
+	resp, err := p.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("desktop player request failed: %w", err)
 	}
