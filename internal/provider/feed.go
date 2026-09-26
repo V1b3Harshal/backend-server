@@ -109,11 +109,11 @@ func ParseHomeFeedHTML(htmlText, provName, ott string) (*core.FeedResponse, erro
 				posterURL = strings.TrimSpace(sMatch[1])
 			}
 
-			// Extract title
-			itemTitle := pid
+			// Extract title: only keep genuine human-readable text, NEVER raw IDs
+			itemTitle := ""
 			if nMatch := articleNameRegex.FindStringSubmatch(a); len(nMatch) > 1 {
 				name := strings.TrimSpace(nMatch[1])
-				if name != "" && !strings.EqualFold(name, "lazy") {
+				if name != "" && !strings.EqualFold(name, "lazy") && !strings.EqualFold(name, pid) {
 					itemTitle = name
 				}
 			}
