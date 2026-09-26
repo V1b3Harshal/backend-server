@@ -4,20 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"cncverse-service/internal/client"
 	"cncverse-service/internal/core"
 	"cncverse-service/internal/provider"
 )
 
 type Server struct {
-	providers map[string]provider.Provider
-	cacheMu   sync.RWMutex
-	cache     map[string]cacheEntry
+	providers   map[string]provider.Provider
+	sessionMgr  *client.SessionManager
+	resolver    *client.DomainResolver
+	mainURL     string
+	cacheMu     sync.RWMutex
+	cache       map[string]cacheEntry
+	hlsMasterMu sync.Mutex
 }
 
 type cacheEntry struct {
@@ -25,10 +29,18 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
-func NewServer(providers map[string]provider.Provider) *Server {
+func NewServer(
+	providers map[string]provider.Provider,
+	sessionMgr *client.SessionManager,
+	resolver *client.DomainResolver,
+	mainURL string,
+) *Server {
 	return &Server{
-		providers: providers,
-		cache:     make(map[string]cacheEntry),
+		providers:  providers,
+		sessionMgr: sessionMgr,
+		resolver:   resolver,
+		mainURL:    mainURL,
+		cache:      make(map[string]cacheEntry),
 	}
 }
 
@@ -61,71 +73,88 @@ func errorResponse(w http.ResponseWriter, status int, msg string) {
 	jsonResponse(w, status, map[string]string{"error": msg})
 }
 
-// HandleHealth handles GET /health
+// HandleHealth returns server status and registered providers.
 func (s *Server) HandleHealth(w http.ResponseWriter, r *http.Request) {
+	provList := make([]string, 0, len(s.providers))
+	for k := range s.providers {
+		provList = append(provList, k)
+	}
+
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"status":    "healthy",
 		"timestamp": time.Now().Unix(),
-		"providers": len(s.providers),
+		"providers": provList,
 	})
 }
 
-// HandleSearch handles GET /v1/search?q={query}&provider={nf|hs|pv|disney|all}
+// HandleSearch handles GET /v1/search?q={query}&provider={nf|hs|pv|disney}
 func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if query == "" {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
 		errorResponse(w, http.StatusBadRequest, "missing 'q' query parameter")
 		return
 	}
 
-	targetProv := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
-	if targetProv == "" {
-		targetProv = "all"
-	}
+	provKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if provKey != "" {
+		p, ok := s.providers[provKey]
+		if !ok {
+			errorResponse(w, http.StatusBadRequest, fmt.Sprintf("unsupported provider: %s", provKey))
+			return
+		}
 
-	cacheKey := fmt.Sprintf("search:%s:%s", targetProv, query)
-	if cached, ok := s.getCache(cacheKey); ok {
-		GlobalTelemetry.Log("backend", "INFO", "Search", fmt.Sprintf("Cache HIT query='%s' prov=%s", query, targetProv), nil)
-		jsonResponse(w, http.StatusOK, cached)
+		cacheKey := fmt.Sprintf("search:%s:%s", p.Name(), q)
+		if cached, ok := s.getCache(cacheKey); ok {
+			jsonResponse(w, http.StatusOK, cached)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		results, err := p.Search(ctx, q)
+		if err != nil {
+			GlobalTelemetry.Log("backend", "ERROR", "Search", fmt.Sprintf("Failed search provider=%s query='%s': %v", provKey, q, err), nil)
+			errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("search failed: %v", err))
+			return
+		}
+
+		GlobalTelemetry.Log("backend", "INFO", "Search", fmt.Sprintf("Search query='%s' provider=%s returned %d items", q, provKey, len(results)), nil)
+		if len(results) > 0 {
+			s.setCache(cacheKey, results, 30*time.Minute)
+		}
+		jsonResponse(w, http.StatusOK, results)
 		return
 	}
 
-	results := make([]core.SearchItem, 0)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	// Multi-provider aggregate search across all distinct mirror providers
+	distinct := make(map[string]provider.Provider)
+	for _, p := range s.providers {
+		distinct[p.Name()] = p
+	}
 
-	for key, p := range s.providers {
-		if targetProv != "all" && !strings.EqualFold(key, targetProv) {
-			continue
-		}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var aggregated []core.SearchItem
+
+	for _, p := range distinct {
 		wg.Add(1)
 		go func(prov provider.Provider) {
 			defer wg.Done()
-			searchCtx, searchCancel := context.WithTimeout(context.Background(), 45*time.Second)
-			defer searchCancel()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
 
-			items, err := prov.Search(searchCtx, query)
-			if err != nil {
-				log.Printf("[Search] Provider %s search failed: %v", prov.Name(), err)
-			} else if len(items) > 0 {
+			res, err := prov.Search(ctx, q)
+			if err == nil && len(res) > 0 {
 				mu.Lock()
-				results = append(results, items...)
+				aggregated = append(aggregated, res...)
 				mu.Unlock()
 			}
 		}(p)
 	}
 
 	wg.Wait()
-	respPayload := map[string]any{
-		"query":   query,
-		"results": results,
-		"count":   len(results),
-	}
-	GlobalTelemetry.Log("backend", "INFO", "Search", fmt.Sprintf("Resolved query='%s' prov=%s count=%d", query, targetProv, len(results)), nil)
-	if len(results) > 0 {
-		s.setCache(cacheKey, respPayload, 30*time.Minute)
-	}
-	jsonResponse(w, http.StatusOK, respPayload)
+	jsonResponse(w, http.StatusOK, aggregated)
 }
 
 // HandleInfo handles GET /v1/info?id={id}&provider={nf|hs|pv|disney}
@@ -139,12 +168,11 @@ func (s *Server) HandleInfo(w http.ResponseWriter, r *http.Request) {
 	provKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
 	p, ok := s.providers[provKey]
 	if !ok {
-		// default to netflix if unspecified
 		p = s.providers["nf"]
-		if p == nil {
-			errorResponse(w, http.StatusBadRequest, "invalid or unconfigured provider")
-			return
-		}
+	}
+	if p == nil {
+		errorResponse(w, http.StatusBadRequest, "invalid or unconfigured provider")
+		return
 	}
 
 	cacheKey := fmt.Sprintf("info:%s:%s", p.Name(), id)
@@ -167,6 +195,7 @@ func (s *Server) HandleInfo(w http.ResponseWriter, r *http.Request) {
 	if details != nil && details.Title != "" {
 		s.setCache(cacheKey, details, 1*time.Hour)
 	}
+
 	jsonResponse(w, http.StatusOK, details)
 }
 
@@ -183,10 +212,10 @@ func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.providers[provKey]
 	if !ok {
 		p = s.providers["nf"]
-		if p == nil {
-			errorResponse(w, http.StatusBadRequest, "invalid or unconfigured provider")
-			return
-		}
+	}
+	if p == nil {
+		errorResponse(w, http.StatusBadRequest, "invalid or unconfigured provider")
+		return
 	}
 
 	cacheKey := fmt.Sprintf("resolve:%s:%s:%s", p.Name(), id, title)
@@ -194,7 +223,8 @@ func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, cached)
 		return
 	}
-	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 30*time.Second)
+
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer resolveCancel()
 
 	res, err := p.Resolve(resolveCtx, id, title)
@@ -204,20 +234,132 @@ func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	GlobalTelemetry.Log("backend", "INFO", "Resolve", fmt.Sprintf("Resolved streams id=%s title='%s' sources=%d", id, title, len(res.Sources)), nil)
+	// Gate: verify that results are not empty and not placeholder before caching
 	if res != nil && len(res.Sources) > 0 {
-		s.setCache(cacheKey, res, 2*time.Hour)
+		isPlaceholder := false
+		for _, s := range res.Sources {
+			if strings.Contains(s.URL, "in=unknown") || strings.Contains(s.URL, "/files/220884/") {
+				isPlaceholder = true
+				break
+			}
+		}
+		if !isPlaceholder {
+			s.setCache(cacheKey, res, 1*time.Hour)
+			GlobalTelemetry.Log("backend", "INFO", "Resolve", fmt.Sprintf("Resolved genuine streams id=%s title='%s' sources=%d", id, title, len(res.Sources)), nil)
+		} else {
+			GlobalTelemetry.Log("backend", "WARN", "Resolve", fmt.Sprintf("Placeholder detected in resolve output for id=%s, skipping cache", id), nil)
+		}
 	}
+
 	jsonResponse(w, http.StatusOK, res)
 }
 
-// SetupRoutes registers handlers with standard CORS and recovery
+// HandleHLSPlaylist handles GET /v1/hls/playlist.m3u8?id={id}&provider={prov}&q={quality}
+// Master request (no q): fetches master via pinned proxy, rewrites variants to backend relay URLs.
+// Child request (q given): fetches variant child playlist via pinned proxy, rewrites .woff segments to absolute CDN URLs.
+func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		http.Error(w, "missing 'id' query parameter", http.StatusBadRequest)
+		return
+	}
+
+	provKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if provKey == "" {
+		provKey = "nf"
+	}
+	p, ok := s.providers[provKey]
+	if !ok {
+		p = s.providers["nf"]
+	}
+	if p == nil {
+		http.Error(w, "unconfigured provider", http.StatusBadRequest)
+		return
+	}
+
+	quality := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	// Self base URL for rewriting variant URLs in the master
+	scheme := "https"
+	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
+		scheme = "http"
+	}
+	host := r.Host
+	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+		host = xfh
+	}
+	selfBase := fmt.Sprintf("%s://%s", scheme, host)
+
+	// Cache key for master / child
+	cacheKey := fmt.Sprintf("hls:%s:%s:q=%s", provKey, id, quality)
+	if cached, ok := s.getCache(cacheKey); ok {
+		if body, ok := cached.([]byte); ok {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, p.OTT(), id)
+	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed fetching master id=%s prov=%s: %v", id, provKey, err), nil)
+		http.Error(w, fmt.Sprintf("failed resolving genuine master: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+
+	if quality == "" {
+		// Serve rewritten master playlist
+		rewritten := provider.RewriteMasterPlaylist(parsedMaster, selfBase, id, provKey)
+		s.setCache(cacheKey, rewritten, 45*time.Minute)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rewritten)
+		return
+	}
+
+	// Serve child playlist for selected quality
+	var targetVariant string
+	for _, v := range parsedMaster.Variants {
+		if strings.EqualFold(v.Quality, quality) {
+			targetVariant = v.URL
+			break
+		}
+	}
+	if targetVariant == "" && len(parsedMaster.Variants) > 0 {
+		targetVariant = parsedMaster.Variants[0].URL
+	}
+	if targetVariant == "" {
+		http.Error(w, "no matching variant found in master", http.StatusNotFound)
+		return
+	}
+
+	childBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, targetVariant)
+	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed rewriting child id=%s q=%s: %v", id, quality, err), nil)
+		http.Error(w, fmt.Sprintf("failed fetching child playlist: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	s.setCache(cacheKey, childBytes, 45*time.Minute)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(childBytes)
+}
+
+// SetupRoutes registers all endpoints with standard CORS and recovery wrappers.
 func (s *Server) SetupRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.HandleHealth)
 	mux.HandleFunc("/v1/search", s.HandleSearch)
 	mux.HandleFunc("/v1/info", s.HandleInfo)
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
+	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
 	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			s.HandleIngestTelemetry(w, r)
@@ -226,16 +368,19 @@ func (s *Server) SetupRoutes() http.Handler {
 		}
 	})
 	mux.HandleFunc("/v1/logs", s.HandlePlainLogs)
+
+	// Backward compatibility legacy routes
 	mux.HandleFunc("/api/cookie", s.HandleLegacyCookie)
 	mux.HandleFunc("/api/search", s.HandleLegacySearch)
 	mux.HandleFunc("/api/post", s.HandleLegacyPost)
 	mux.HandleFunc("/api/streams", s.HandleLegacyStreams)
+
+	// Global CORS and Header wrapper
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Global CORS headers
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "*")
-		if r.Method == "OPTIONS" {
+		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
 		}

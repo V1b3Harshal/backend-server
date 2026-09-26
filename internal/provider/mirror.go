@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"cncverse-service/internal/client"
@@ -17,6 +18,7 @@ import (
 type BaseMirrorProvider struct {
 	name       string
 	ott        string
+	studio     string
 	mainURL    string
 	searchPath string
 	postPath   string
@@ -49,7 +51,7 @@ func (p *BaseMirrorProvider) Name() string { return p.name }
 func (p *BaseMirrorProvider) OTT() string  { return p.ott }
 
 func (p *BaseMirrorProvider) Search(ctx context.Context, query string) ([]core.SearchItem, error) {
-	cookieVal, err := p.session.GetCookie(ctx)
+	ps, cookieVal, err := p.session.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session cookie: %w", err)
 	}
@@ -60,11 +62,11 @@ func (p *BaseMirrorProvider) Search(ctx context.Context, query string) ([]core.S
 		return nil, err
 	}
 
-	cookieStr := BuildCookieString(cookieVal, p.ott, "")
+	cookieStr := BuildCookieString(cookieVal, p.ott, p.studio)
 	req.Header.Set("Cookie", cookieStr)
 	core.SetProviderHeaders(req, p.mainURL+"/home")
 
-	resp, err := p.client.Do(req)
+	resp, err := ps.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("search request failed: %w", err)
 	}
@@ -81,18 +83,18 @@ func (p *BaseMirrorProvider) Search(ctx context.Context, query string) ([]core.S
 
 	var data core.UpstreamSearchData
 	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, fmt.Errorf("failed parsing search JSON: %w", err)
+		return nil, fmt.Errorf("failed to parse search JSON: %w", err)
 	}
 
 	var results []core.SearchItem
+	typeStr := strconv.Itoa(data.Type)
 	for _, item := range data.SearchResult {
-		poster := fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", item.ID)
 		results = append(results, core.SearchItem{
 			ID:        item.ID,
 			Title:     item.Title,
 			Provider:  p.name,
-			Type:      "media",
-			PosterURL: poster,
+			Type:      typeStr,
+			PosterURL: fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", item.ID),
 		})
 	}
 
@@ -100,7 +102,7 @@ func (p *BaseMirrorProvider) Search(ctx context.Context, query string) ([]core.S
 }
 
 func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.MediaDetails, error) {
-	cookieVal, err := p.session.GetCookie(ctx)
+	ps, cookieVal, err := p.session.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session cookie: %w", err)
 	}
@@ -111,11 +113,11 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 		return nil, err
 	}
 
-	cookieStr := BuildCookieString(cookieVal, p.ott, "")
+	cookieStr := BuildCookieString(cookieVal, p.ott, p.studio)
 	req.Header.Set("Cookie", cookieStr)
 	core.SetProviderHeaders(req, p.mainURL+"/home")
 
-	resp, err := p.client.Do(req)
+	resp, err := ps.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("post details request failed: %w", err)
 	}
@@ -131,7 +133,12 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 	}
 
 	bodyStr := string(body)
-	log.Printf("[GetDetails] id: %s, post.php status: %d, body: %s", id, resp.StatusCode, bodyStr)
+	if DebugLogUpstream() {
+		log.Printf("[GetDetails] id: %s, post.php status: %d, body: %s", id, resp.StatusCode, bodyStr)
+	} else {
+		log.Printf("[GetDetails] id: %s, status: %d, bytes: %d", id, resp.StatusCode, len(body))
+	}
+
 	if strings.Contains(bodyStr, "Invalid User") {
 		log.Printf("[GetDetails] Stale/mismatched cookie detected, invalidating...")
 		p.session.InvalidateCookie()
@@ -168,15 +175,13 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 		})
 	}
 
-	// Fetch seasons if present
+	// Fetch additional seasons if available
 	if len(post.Season) > 1 {
 		for _, s := range post.Season {
 			if s.ID != "" && s.ID != id {
-				p.fetchSeasonEpisodes(ctx, id, post.Title, s.ID, cookieStr, details)
+				p.fetchSeasonEpisodes(ctx, id, post.Title, s.ID, s.Name, details, ps, cookieStr)
 			}
 		}
-	} else if post.NextPageShow != nil && *post.NextPageShow == 1 && post.NextPageSeason != nil && *post.NextPageSeason != "" {
-		p.fetchSeasonEpisodes(ctx, id, post.Title, *post.NextPageSeason, cookieStr, details)
 	}
 
 	return details, nil
@@ -184,32 +189,33 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 
 func (p *BaseMirrorProvider) fetchSeasonEpisodes(
 	ctx context.Context,
-	seriesId string,
-	title string,
-	seasonId string,
-	cookieStr string,
+	showID, showTitle, seasonID, seasonName string,
 	details *core.MediaDetails,
+	ps *client.PinnedSession,
+	cookieStr string,
 ) {
 	epURL := fmt.Sprintf("%s%s%s&series=%s&t=%d&page=1",
-		p.mainURL, p.epPath, url.QueryEscape(seasonId), url.QueryEscape(seriesId), CurrentUnixTime())
+		p.mainURL, p.epPath, url.QueryEscape(seasonID), url.QueryEscape(showID), CurrentUnixTime())
 
 	req, err := http.NewRequestWithContext(ctx, "GET", epURL, nil)
 	if err != nil {
 		return
 	}
+
 	req.Header.Set("Cookie", cookieStr)
 	core.SetProviderHeaders(req, p.mainURL+"/home")
 
-	resp, err := p.client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
+	resp, err := ps.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
 		return
 	}
 
 	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
 	if err != nil {
 		return
 	}
@@ -231,95 +237,8 @@ func (p *BaseMirrorProvider) fetchSeasonEpisodes(
 	}
 }
 
+// Resolve executes the genuine stream pipeline via /newtv/player.php, replacing
+// the dead upstream /mobile/hls/ placeholder gateway for all mobile providers.
 func (p *BaseMirrorProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
-	cookieVal, err := p.session.GetCookie(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get session cookie: %w", err)
-	}
-
-	cookieStr := BuildCookieString(cookieVal, p.ott, "")
-	playlistURL := fmt.Sprintf("%s%s%s&t=%s&tm=%d",
-		p.mainURL, p.plPath, url.QueryEscape(id), url.QueryEscape(title), CurrentUnixTime())
-
-	req, err := http.NewRequestWithContext(ctx, "GET", playlistURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	core.SetPlaylistHeaders(req, p.mainURL, cookieStr)
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("playlist request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("playlist returned HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	bodyStr := string(body)
-	if strings.Contains(bodyStr, "in=unknown") || strings.Contains(bodyStr, "Invalid User") {
-		log.Printf("[Resolve] 'in=unknown' or 'Invalid User' detected in playlist response, invalidating cookie...")
-		p.session.InvalidateCookie()
-	}
-
-	var playlist []core.UpstreamPlayListItem
-	if err := json.Unmarshal(body, &playlist); err != nil {
-		var singleItem core.UpstreamPlayListItem
-		if err2 := json.Unmarshal(body, &singleItem); err2 == nil && len(singleItem.Sources) > 0 {
-			playlist = []core.UpstreamPlayListItem{singleItem}
-		} else {
-			return nil, fmt.Errorf("failed parsing playlist JSON: %w (body: %s)", err, string(body))
-		}
-	}
-
-	headers := BuildPlaylistHeadersMap(cookieStr, p.mainURL)
-
-	res := &core.ResolveResult{
-		Title:     title,
-		Provider:  p.name,
-		Sources:   make([]core.StreamSource, 0),
-		Subtitles: make([]core.StreamSubtitle, 0),
-	}
-
-	for _, item := range playlist {
-		for _, s := range item.Sources {
-			fileURL := s.File
-			if strings.HasPrefix(fileURL, "/") {
-				fileURL = p.mainURL + fileURL
-			} else if !strings.HasPrefix(fileURL, "http://") && !strings.HasPrefix(fileURL, "https://") {
-				fileURL = "https://" + fileURL
-			}
-			quality := ExtractQuality(fileURL)
-			res.Sources = append(res.Sources, core.StreamSource{
-				Quality: quality,
-				URL:     fileURL,
-				Type:    "hls",
-				Headers: headers,
-			})
-		}
-
-		for _, t := range item.Tracks {
-			if strings.EqualFold(t.Kind, "captions") {
-				cleanURL := strings.ReplaceAll(t.File, `\`, "")
-				if !strings.HasPrefix(cleanURL, "http://") && !strings.HasPrefix(cleanURL, "https://") {
-					cleanURL = "https:" + cleanURL
-				}
-				res.Subtitles = append(res.Subtitles, core.StreamSubtitle{
-					Language: t.Label,
-					URL:      cleanURL,
-					Headers: map[string]string{
-						"Referer": p.mainURL + "/",
-					},
-				})
-			}
-		}
-	}
-
-	return res, nil
+	return ResolveWithPinnedPipeline(ctx, p.session, nil, p.mainURL, p.name, p.ott, id, title)
 }

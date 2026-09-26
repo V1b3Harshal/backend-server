@@ -17,61 +17,69 @@ import (
 
 func main() {
 	cfg := config.Load()
-	log.Printf("[Main] Starting CNC Verse CDN Resolver on port %s", cfg.Port)
-	log.Printf("[Main] Target base URL: %s, UserVer URL: %s", cfg.MainURL, cfg.UserVerURL)
 
-	// Context for graceful shutdown and background tasks
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Initial proxy setup
-	var initialProxies = cfg.Proxies
-	if len(initialProxies) == 0 {
-		log.Println("[Main] No static proxies provided, fetching live proxies from Webshare API...")
+	// Initial proxies discovery
+	var initialProxies []string
+	if len(cfg.Proxies) > 0 {
+		initialProxies = cfg.Proxies
+		log.Printf("[Main] Using %d statically configured proxies from environment", len(initialProxies))
+	} else if len(cfg.WebshareTokens) > 0 {
+		log.Printf("[Main] Fetching active proxies from Webshare API using %d tokens...", len(cfg.WebshareTokens))
 		fetched, err := client.FetchWebshareProxies(ctx, cfg.WebshareTokens)
-		if err == nil && len(fetched) > 0 {
+		if err != nil {
+			log.Printf("[Main] Warning: Failed to fetch initial Webshare proxies: %v. Running direct.", err)
+		} else {
 			initialProxies = fetched
 			log.Printf("[Main] Successfully loaded %d proxies from Webshare API", len(initialProxies))
-		} else {
-			log.Printf("[Main] Warning: Webshare API fetch failed (%v), starting without proxies", err)
 		}
+	} else {
+		log.Println("[Main] No proxy configuration detected. Operating in direct connection mode.")
 	}
 
 	httpClient := client.NewHttpClient(initialProxies)
 	sessionMgr := client.NewSessionManager(httpClient, cfg.MainURL, cfg.UserVerURL)
 
-	// Start background proxy refresher if Webshare tokens are available (refresh every 30m)
-	go func() {
-		ticker := time.NewTicker(30 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				log.Println("[ProxyRefresher] Refreshing proxies from Webshare API...")
-				fresh, err := client.FetchWebshareProxies(ctx, cfg.WebshareTokens)
-				if err == nil && len(fresh) > 0 {
-					httpClient.UpdateProxies(fresh)
-					log.Printf("[ProxyRefresher] Updated proxy pool with %d active proxies", len(fresh))
-				} else {
-					log.Printf("[ProxyRefresher] Failed refreshing proxies: %v", err)
+	// Periodically refresh proxies from Webshare every 30 minutes
+	if len(cfg.WebshareTokens) > 0 {
+		go func() {
+			ticker := time.NewTicker(30 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					log.Println("[ProxyRefresher] Refreshing proxies from Webshare API...")
+					fresh, err := client.FetchWebshareProxies(ctx, cfg.WebshareTokens)
+					if err == nil && len(fresh) > 0 {
+						httpClient.UpdateProxies(fresh)
+						log.Printf("[ProxyRefresher] Updated proxy pool with %d active proxies", len(fresh))
+					} else {
+						log.Printf("[ProxyRefresher] Failed refreshing proxies: %v", err)
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
 	// Start background cookie keepalive loop
 	sessionMgr.StartKeepAlive(ctx)
 
-	// Proactively warm up session bypass handshake on startup
+	// Proactively warm session bypass handshake on startup
 	go func() {
-		log.Println("[Main] Warming up session cookie in background...")
+		log.Println("[Main] Warming session cookie in background...")
 		warmCtx, warmCancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer warmCancel()
 		cookie, err := sessionMgr.GetCookie(warmCtx)
 		if err == nil {
-			log.Printf("[Main] Proactive warmup succeeded! Cookie: %s...", cookie[:15])
+			previewLen := 15
+			if len(cookie) < previewLen {
+				previewLen = len(cookie)
+			}
+			log.Printf("[Main] Proactive warmup succeeded! Cookie: %s...", cookie[:previewLen])
 		} else {
 			log.Printf("[Main] Proactive warmup warning: %v", err)
 		}
@@ -112,14 +120,15 @@ func main() {
 		"desktop_dp": dpDesktop,
 		"disney":     dpDesktop,
 	}
-	server := api.NewServer(provMap)
+
+	server := api.NewServer(provMap, sessionMgr, resolver, cfg.MainURL)
 	httpHandler := server.SetupRoutes()
 
 	httpServer := &http.Server{
 		Addr:         ":" + cfg.Port,
 		Handler:      httpHandler,
 		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		WriteTimeout: 120 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
 
@@ -131,17 +140,17 @@ func main() {
 
 	log.Printf("[Main] Server listening on :%s (active proxies: %d)", cfg.Port, httpClient.ProxyCount())
 
-	// Wait for OS shutdown signal
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	<-sigChan
+	// Wait for interrupt signal to gracefully shut down the server
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
 
-	log.Println("[Main] Shutting down gracefully...")
+	log.Println("[Main] Shutting down server gracefully...")
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[Main] Shutdown error: %v", err)
 	}
-	log.Println("[Main] Server stopped.")
+	log.Println("[Main] Server gracefully stopped")
 }

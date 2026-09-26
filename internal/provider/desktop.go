@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"cncverse-service/internal/client"
 	"cncverse-service/internal/core"
@@ -45,8 +48,7 @@ func (p *DesktopProvider) Name() string { return p.name }
 func (p *DesktopProvider) OTT() string  { return p.ott }
 
 func (p *DesktopProvider) Search(ctx context.Context, query string) ([]core.SearchItem, error) {
-	// Desktop search uses standard mobile/search.php
-	cookieVal, err := p.session.GetCookie(ctx)
+	ps, cookieVal, err := p.session.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +63,7 @@ func (p *DesktopProvider) Search(ctx context.Context, query string) ([]core.Sear
 	req.Header.Set("Cookie", cookieStr)
 	core.SetProviderHeaders(req, p.mainURL+"/home")
 
-	resp, err := p.client.Do(req)
+	resp, err := ps.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -72,27 +74,27 @@ func (p *DesktopProvider) Search(ctx context.Context, query string) ([]core.Sear
 		return nil, err
 	}
 
-	var data core.UpstreamSearchData
-	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, err
+	var searchData core.UpstreamSearchData
+	if err := json.Unmarshal(body, &searchData); err != nil {
+		return nil, fmt.Errorf("failed parsing search results: %w", err)
 	}
 
-	var results []core.SearchItem
-	for _, item := range data.SearchResult {
-		poster := fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", item.ID)
-		results = append(results, core.SearchItem{
-			ID:        item.ID,
-			Title:     item.Title,
+	var items []core.SearchItem
+	typeStr := strconv.Itoa(searchData.Type)
+	for _, res := range searchData.SearchResult {
+		items = append(items, core.SearchItem{
+			ID:        res.ID,
+			Title:     res.Title,
 			Provider:  p.name,
-			Type:      "media",
-			PosterURL: poster,
+			Type:      typeStr,
+			PosterURL: fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", res.ID),
 		})
 	}
-	return results, nil
+	return items, nil
 }
 
 func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.MediaDetails, error) {
-	cookieVal, err := p.session.GetCookie(ctx)
+	ps, cookieVal, err := p.session.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -107,15 +109,21 @@ func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.Medi
 	req.Header.Set("Cookie", cookieStr)
 	core.SetProviderHeaders(req, p.mainURL+"/home")
 
-	resp, err := p.client.Do(req)
+	resp, err := ps.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("post details request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+
+	bodyStr := string(body)
+	if strings.Contains(bodyStr, "Invalid User") {
+		log.Printf("[GetDetails] Stale/mismatched cookie detected, invalidating...")
+		p.session.InvalidateCookie()
 	}
 
 	var post core.UpstreamPostData
@@ -152,73 +160,8 @@ func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.Medi
 	return details, nil
 }
 
-// Resolve implements the exact CNC Verse Desktop /newtv/player.php pipeline
+// Resolve implements the genuine CNC Verse stream resolution via pinned proxy,
+// priming search hop, and /newtv/player.php.
 func (p *DesktopProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
-	apiBase, err := p.resolver.ResolveApiUrl(ctx)
-	if err != nil {
-		apiBase = "https://tv.imgcdn.kim"
-	}
-
-	playerURL := fmt.Sprintf("%s/newtv/player.php?id=%s", apiBase, url.QueryEscape(id))
-	req, err := http.NewRequestWithContext(ctx, "GET", playerURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	core.SetNewTvBaseHeaders(req)
-	req.Header.Set("Ott", p.ott)
-	req.Header.Set("Usertoken", "5b5dc5b4b392a15a1877518bb5575632::b0881b4d377ad6c15cafe38474b0d92b::1790264661::ni")
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("desktop player request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var playerResp struct {
-		Status    string `json:"status"`
-		VideoLink string `json:"video_link"`
-		Referer   string `json:"referer"`
-		Title     string `json:"title"`
-	}
-
-	if err := json.Unmarshal(body, &playerResp); err != nil {
-		return nil, fmt.Errorf("failed parsing desktop player response: %w", err)
-	}
-
-	if playerResp.VideoLink == "" {
-		return nil, fmt.Errorf("desktop player returned no video_link: %s", string(body))
-	}
-
-	ref := playerResp.Referer
-	if ref == "" {
-		ref = "https://net52.cc"
-	}
-
-	headers := map[string]string{
-		"Referer":    ref,
-		"User-Agent": core.UA_NewTV,
-		"Cookie":     "hd=on",
-	}
-
-	res := &core.ResolveResult{
-		Title:    title,
-		Provider: p.name,
-		Sources: []core.StreamSource{
-			{
-				Quality: "1080p",
-				URL:     playerResp.VideoLink,
-				Type:    "hls",
-				Headers: headers,
-			},
-		},
-		Subtitles: []core.StreamSubtitle{},
-	}
-
-	return res, nil
+	return ResolveWithPinnedPipeline(ctx, p.session, p.resolver, p.mainURL, p.name, p.ott, id, title)
 }

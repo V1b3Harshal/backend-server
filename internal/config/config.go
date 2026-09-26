@@ -6,11 +6,12 @@ import (
 )
 
 type Config struct {
-	Port            string
-	MainURL         string
-	UserVerURL      string
-	Proxies         []string
-	WebshareTokens  []string
+	Port           string
+	MainURL        string
+	UserVerURL     string
+	Proxies        []string
+	WebshareTokens []string
+	DebugUpstream  bool
 }
 
 func Load() *Config {
@@ -53,11 +54,14 @@ func Load() *Config {
 		}
 	}
 
+	debugUpstream := os.Getenv("DEBUG_UPSTREAM") == "true" || os.Getenv("CNC_DEBUG") == "1"
+
 	return &Config{
 		Port:           port,
 		MainURL:        mainURL,
 		UserVerURL:     userVerURL,
 		Proxies:        proxies,
 		WebshareTokens: tokens,
+		DebugUpstream:  debugUpstream,
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"cncverse-service/internal/core"
 )
 
-// DisneyStudioProvider implements DisneyStudioProvider from CNC Verse Mobile
+// DisneyStudioProvider implements DisneyStudioProvider for CNC Verse Mobile
 type DisneyStudioProvider struct {
 	*BaseMirrorProvider
 	studio string
@@ -28,6 +28,8 @@ func NewDisneyStudioProvider(
 		httpClient,
 		session,
 	)
+	base.studio = studio
+
 	return &DisneyStudioProvider{
 		BaseMirrorProvider: base,
 		studio:             studio,

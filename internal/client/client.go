@@ -4,25 +4,24 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
-	"net/url"
-	"sync/atomic"
-	"time"
 	"net/http/cookiejar"
+	"net/url"
+	"sync"
+	"time"
 )
 
+// HttpClient manages proxy connections, offering both direct execution and
+// pinned sessions that lock an entire request chain to a single proxy.
 type HttpClient struct {
-	transports []*http.Transport
-	clients    []*http.Client
-	direct     *http.Client
-	counter    uint64
-	proxies    []string
+	mu           sync.RWMutex
+	direct       *http.Client
+	proxies      []string
+	pinnedPool   map[string]*PinnedSession
+	directPinned *PinnedSession
 }
 
 func NewHttpClient(proxies []string) *HttpClient {
-	tlsConfig := &tls.Config{
-		InsecureSkipVerify: false,
-	}
-
+	tlsConfig := &tls.Config{InsecureSkipVerify: false}
 	directTransport := &http.Transport{
 		TLSClientConfig:     tlsConfig,
 		MaxIdleConns:        100,
@@ -33,133 +32,178 @@ func NewHttpClient(proxies []string) *HttpClient {
 		Transport: directTransport,
 		Timeout:   30 * time.Second,
 	}
+	directPinned, _ := newPinnedSession("")
 
-	var transports []*http.Transport
-	var clients []*http.Client
-
+	pool := make(map[string]*PinnedSession)
+	var validProxies []string
 	for _, p := range proxies {
-		proxyURL, err := url.Parse(p)
+		ps, err := newPinnedSession(p)
 		if err == nil {
-			t := &http.Transport{
-				Proxy:               http.ProxyURL(proxyURL),
-				TLSClientConfig:     tlsConfig,
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 20,
-				IdleConnTimeout:     90 * time.Second,
-			}
-			transports = append(transports, t)
-			clients = append(clients, &http.Client{
-				Transport: t,
-				Timeout:   30 * time.Second,
-			})
+			pool[p] = ps
+			validProxies = append(validProxies, p)
 		}
 	}
 
 	return &HttpClient{
-		transports: transports,
-		clients:    clients,
-		direct:     directClient,
-		proxies:    proxies,
+		direct:       directClient,
+		proxies:      validProxies,
+		pinnedPool:   pool,
+		directPinned: directPinned,
 	}
 }
 
-// UpdateProxies dynamically replaces the active proxy pool thread-safely
+// UpdateProxies dynamically updates the proxy pool, preserving active pinned sessions for unchanged proxies.
 func (c *HttpClient) UpdateProxies(proxies []string) {
-	tlsConfig := &tls.Config{InsecureSkipVerify: false}
-	var transports []*http.Transport
-	var clients []*http.Client
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	newPool := make(map[string]*PinnedSession)
+	var newProxies []string
 
 	for _, p := range proxies {
-		proxyURL, err := url.Parse(p)
+		if existing, ok := c.pinnedPool[p]; ok {
+			newPool[p] = existing
+			newProxies = append(newProxies, p)
+			continue
+		}
+		ps, err := newPinnedSession(p)
 		if err == nil {
-			t := &http.Transport{
-				Proxy:               http.ProxyURL(proxyURL),
-				TLSClientConfig:     tlsConfig,
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 20,
-				IdleConnTimeout:     90 * time.Second,
-			}
-			transports = append(transports, t)
-			clients = append(clients, &http.Client{
-				Transport: t,
-				Timeout:   30 * time.Second,
-			})
+			newPool[p] = ps
+			newProxies = append(newProxies, p)
 		}
 	}
 
-	if len(clients) > 0 {
-		c.transports = transports
-		c.clients = clients
-		c.proxies = proxies
-	}
+	c.pinnedPool = newPool
+	c.proxies = newProxies
 }
 
-// CreateStickySession returns a single client tied to one proxy with an isolated cookie jar
-func (c *HttpClient) CreateStickySession() *http.Client {
-	jar, _ := cookiejar.New(nil)
-	tlsConfig := &tls.Config{InsecureSkipVerify: false}
+// AcquirePinned picks the least recently used pinned session across configured proxies.
+// If no proxies are configured, it returns a direct (non-proxied) pinned session.
+func (c *HttpClient) AcquirePinned() *PinnedSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	var t *http.Transport
-	if len(c.proxies) > 0 {
-		idx := atomic.AddUint64(&c.counter, 1) % uint64(len(c.proxies))
-		proxyURL, err := url.Parse(c.proxies[idx])
-		if err == nil {
-			t = &http.Transport{
-				Proxy:               http.ProxyURL(proxyURL),
-				TLSClientConfig:     tlsConfig,
-				MaxIdleConns:        10,
-				MaxIdleConnsPerHost: 5,
-				IdleConnTimeout:     60 * time.Second,
-			}
+	if len(c.proxies) == 0 {
+		return c.directPinned
+	}
+
+	var oldest *PinnedSession
+	for _, p := range c.proxies {
+		ps := c.pinnedPool[p]
+		if ps == nil {
+			continue
+		}
+		if oldest == nil || ps.LastUsed().Before(oldest.LastUsed()) {
+			oldest = ps
 		}
 	}
 
-	if t == nil {
-		t = &http.Transport{
+	if oldest == nil {
+		return c.directPinned
+	}
+	return oldest
+}
+
+// PinnedClient returns an http.Client pinned to the given proxy string.
+// If proxy is empty, it returns the direct client.
+func (c *HttpClient) PinnedClient(proxy string) *http.Client {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if proxy == "" {
+		return c.direct
+	}
+	if ps, ok := c.pinnedPool[proxy]; ok {
+		return ps.Client()
+	}
+
+	// Dynamic fallback
+	ps, err := newPinnedSession(proxy)
+	if err != nil {
+		return c.direct
+	}
+	return ps.Client()
+}
+
+// GetPinned returns the PinnedSession for a specific proxy URL string.
+func (c *HttpClient) GetPinned(proxy string) *PinnedSession {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if proxy == "" {
+		return c.directPinned
+	}
+	return c.pinnedPool[proxy]
+}
+
+// AllPinned returns snapshots of all configured PinnedSessions.
+func (c *HttpClient) AllPinned() []*PinnedSession {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	list := make([]*PinnedSession, 0, len(c.proxies))
+	for _, p := range c.proxies {
+		if ps, ok := c.pinnedPool[p]; ok {
+			list = append(list, ps)
+		}
+	}
+	return list
+}
+
+// CreateStickySession builds a standalone client pinned to a selected proxy with a fresh cookie jar.
+func (c *HttpClient) CreateStickySession() *http.Client {
+	ps := c.AcquirePinned()
+	jar, _ := cookiejar.New(nil)
+	pu := ps.Proxy()
+
+	tlsConfig := &tls.Config{InsecureSkipVerify: false}
+	var transport *http.Transport
+	if pu != "" {
+		parsed, _ := url.Parse(pu)
+		transport = &http.Transport{
+			Proxy:               http.ProxyURL(parsed),
+			TLSClientConfig:    tlsConfig,
+			MaxIdleConns:        10,
+			MaxIdleConnsPerHost: 5,
+			IdleConnTimeout:     60 * time.Second,
+		}
+	} else {
+		transport = &http.Transport{
 			TLSClientConfig:     tlsConfig,
 			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: 5,
 			IdleConnTimeout:     60 * time.Second,
 		}
 	}
-
 	return &http.Client{
-		Transport: t,
-		Jar:       jar,
+		Transport: transport,
 		Timeout:   30 * time.Second,
+		Jar:       jar,
 	}
 }
 
-// GetClient returns a proxy client via round-robin, or direct client if no proxies configured
+// GetClient returns a client from an acquired pinned session.
 func (c *HttpClient) GetClient() *http.Client {
-	if len(c.clients) == 0 {
-		return c.direct
-	}
-	idx := atomic.AddUint64(&c.counter, 1) % uint64(len(c.clients))
-	return c.clients[idx]
+	return c.AcquirePinned().Client()
 }
 
-// Do executes an HTTP request using a rotated proxy client
+// Do executes an HTTP request through a pinned proxy without cross-proxy retries.
 func (c *HttpClient) Do(req *http.Request) (*http.Response, error) {
-	client := c.GetClient()
-	resp, err := client.Do(req)
-	if err != nil && len(c.clients) > 1 {
-		// Retry once on another proxy on connection failure
-		altClient := c.GetClient()
-		return altClient.Do(req)
-	}
-	return resp, err
+	return c.AcquirePinned().Do(req)
 }
 
-// DirectDo executes without proxy (useful for domain resolution if needed)
+// DirectDo sends an HTTP request directly without proxying (for domain resolution).
 func (c *HttpClient) DirectDo(req *http.Request) (*http.Response, error) {
 	return c.direct.Do(req)
 }
 
+// ProxyCount returns the number of active configured proxies.
 func (c *HttpClient) ProxyCount() int {
-	return len(c.clients)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.proxies)
 }
 
 func (c *HttpClient) String() string {
-	return fmt.Sprintf("HttpClient(proxies=%d)", len(c.clients))
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return fmt.Sprintf("HttpClient(proxies=%d)", len(c.proxies))
 }
