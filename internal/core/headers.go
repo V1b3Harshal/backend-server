@@ -14,10 +14,12 @@ const (
 
 	// UA_Browser default: genuine Realme Narzo 30 Pro 5G (RMX2117)
 	UA_Browser = "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36 /OS.Gatu v3.0"
-	// UA_NewTV is the User-Agent used during resolveApiUrl
+	// UA_NewTV is the User-Agent during resolveApiUrl and NewTV requests
 	UA_NewTV = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.GatuNewTV v1.0"
-)
 
+	// UA_Playlist is the exact User-Agent used in CNC Verse Mobile loadLinks matching sec-ch-ua v149
+	UA_Playlist = "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.7827.91 Mobile Safari/537.36 /OS.Gatu v3.0"
+)
 // GenuineDeviceUAs contains verified real-world device fingerprints (Realme & Xiaomi)
 var GenuineDeviceUAs = []string{
 	// Realme Narzo 30 Pro 5G / Q2 (RMX2117)
@@ -89,6 +91,6 @@ func SetPlaylistHeaders(req *http.Request, mainURL, cookieStr string) {
 	req.Header.Set("Sec-Fetch-Dest", "empty")
 	req.Header.Set("Sec-Fetch-Mode", "cors")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("User-Agent", UA_Browser)
+	req.Header.Set("User-Agent", UA_Playlist)
 	req.Header.Set("X-Requested-With", "app.netmirror.netmirrornew")
 }

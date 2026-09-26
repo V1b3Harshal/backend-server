@@ -46,7 +46,7 @@ func BuildPlaylistHeadersMap(cookieStr, mainURL string) map[string]string {
 		"Sec-Fetch-Dest":     "empty",
 		"Sec-Fetch-Mode":     "cors",
 		"Sec-Fetch-Site":     "same-origin",
-		"User-Agent":         core.UA_Browser,
+		"User-Agent":         core.UA_Playlist,
 		"X-Requested-With":   "app.netmirror.netmirrornew",
 	}
 }

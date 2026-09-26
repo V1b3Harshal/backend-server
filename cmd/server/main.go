@@ -77,20 +77,41 @@ func main() {
 		}
 	}()
 
-	// Initialize providers
-	nf := provider.NewNetflixProvider(cfg.MainURL, httpClient, sessionMgr)
-	hs := provider.NewHotStarProvider(cfg.MainURL, httpClient, sessionMgr)
-	pv := provider.NewPrimeVideoProvider(cfg.MainURL, httpClient, sessionMgr)
-	dp := provider.NewDisneyStudioProvider("disney", "DisneyM", cfg.MainURL, httpClient, sessionMgr)
+	resolver := client.NewDomainResolver(httpClient)
+
+	// 1. Mobile Providers (CNC Verse Mobile)
+	nfMobile := provider.NewNetflixProvider(cfg.MainURL, httpClient, sessionMgr)
+	hsMobile := provider.NewHotStarProvider(cfg.MainURL, httpClient, sessionMgr)
+	pvMobile := provider.NewPrimeVideoProvider(cfg.MainURL, httpClient, sessionMgr)
+	dpMobile := provider.NewDisneyStudioProvider("disney", "DisneyM", cfg.MainURL, httpClient, sessionMgr)
+
+	// 2. Desktop Providers (CNC Verse Desktop / NewTV API)
+	nfDesktop := provider.NewDesktopProvider("Netflix", "nf", cfg.MainURL, "/mobile/search.php?s=", "/mobile/post.php?id=", "/mobile/episodes.php?s=", resolver, httpClient, sessionMgr)
+	hsDesktop := provider.NewDesktopProvider("HotStar", "hs", cfg.MainURL, "/mobile/hs/search.php?s=", "/mobile/hs/post.php?id=", "/mobile/hs/episodes.php?s=", resolver, httpClient, sessionMgr)
+	pvDesktop := provider.NewDesktopProvider("PrimeVideo", "pv", cfg.MainURL, "/mobile/pv/search.php?s=", "/mobile/pv/post.php?id=", "/mobile/pv/episodes.php?s=", resolver, httpClient, sessionMgr)
+	dpDesktop := provider.NewDesktopProvider("Disney", "dp", cfg.MainURL, "/mobile/hs/search.php?s=", "/mobile/hs/post.php?id=", "/mobile/hs/episodes.php?s=", resolver, httpClient, sessionMgr)
 
 	provMap := map[string]provider.Provider{
-		"nf":     nf,
-		"hs":     hs,
-		"pv":     pv,
-		"dp":     dp,
-		"disney": dp,
-	}
+		// Mobile Aliases
+		"nf":          nfMobile,
+		"netflixm":    nfMobile,
+		"hs":          hsMobile,
+		"hotstarm":    hsMobile,
+		"pv":          pvMobile,
+		"primevideom": pvMobile,
+		"dp":          dpMobile,
+		"disneym":     dpMobile,
 
+		// Desktop Aliases (NewTV)
+		"desktop_nf": nfDesktop,
+		"netflix":    nfDesktop,
+		"desktop_hs": hsDesktop,
+		"hotstar":    hsDesktop,
+		"desktop_pv": pvDesktop,
+		"primevideo": pvDesktop,
+		"desktop_dp": dpDesktop,
+		"disney":     dpDesktop,
+	}
 	server := api.NewServer(provMap)
 	httpHandler := server.SetupRoutes()
 
