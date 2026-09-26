@@ -202,10 +202,13 @@ func (s *Server) HandleInfo(w http.ResponseWriter, r *http.Request) {
 // HandleResolve handles GET /v1/resolve?id={id}&title={title}&provider={nf|hs|pv|disney}
 func (s *Server) HandleResolve(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	title := strings.TrimSpace(r.URL.Query().Get("title"))
-	if id == "" || title == "" {
-		errorResponse(w, http.StatusBadRequest, "missing 'id' or 'title' query parameter")
+	if id == "" {
+		errorResponse(w, http.StatusBadRequest, "missing 'id' query parameter")
 		return
+	}
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	if title == "" {
+		title = id
 	}
 
 	provKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
