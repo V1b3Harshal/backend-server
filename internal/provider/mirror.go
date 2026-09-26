@@ -136,7 +136,11 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 		return nil, fmt.Errorf("failed parsing post details JSON: %w", err)
 	}
 	if post.Title == "" {
-		return nil, fmt.Errorf("upstream returned empty post or invalid session: %s", string(body))
+		return &core.MediaDetails{
+			ID:       id,
+			Title:    id,
+			Provider: p.name,
+		}, nil
 	}
 
 	details := &core.MediaDetails{
