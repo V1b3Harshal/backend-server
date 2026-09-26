@@ -146,7 +146,11 @@ func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.Medi
 		Genre:    post.Genre,
 	}
 
+	// Only populate episodes if upstream provides genuine episode items (Series only)
 	for _, ep := range post.Episodes {
+		if strings.TrimSpace(ep.ID) == "" {
+			continue
+		}
 		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
 		details.Episodes = append(details.Episodes, core.MediaEpisode{
 			ID:      ep.ID,
@@ -157,7 +161,74 @@ func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.Medi
 		})
 	}
 
+	// Fetch additional seasons if available for series
+	if len(post.Season) > 1 {
+		for _, s := range post.Season {
+			seasonID := s.ID
+			if seasonID != "" && seasonID != id {
+				seasonLabel := s.Season
+				if seasonLabel == "" {
+					seasonLabel = s.Name
+				}
+				p.fetchSeasonEpisodes(ctx, id, post.Title, seasonID, seasonLabel, details, ps, cookieStr)
+			}
+		}
+	}
+
 	return details, nil
+}
+
+func (p *DesktopProvider) fetchSeasonEpisodes(
+	ctx context.Context,
+	showID, showTitle, seasonID, seasonName string,
+	details *core.MediaDetails,
+	ps *client.PinnedSession,
+	cookieStr string,
+) {
+	epURL := fmt.Sprintf("%s%s%s&series=%s&t=%d&page=1",
+		p.mainURL, p.epPath, url.QueryEscape(seasonID), url.QueryEscape(showID), CurrentUnixTime())
+
+	req, err := http.NewRequestWithContext(ctx, "GET", epURL, nil)
+	if err != nil {
+		return
+	}
+
+	req.Header.Set("Cookie", cookieStr)
+	core.SetProviderHeaders(req, p.mainURL+"/home")
+
+	resp, err := ps.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return
+	}
+
+	var epData core.UpstreamEpisodesData
+	if err := json.Unmarshal(body, &epData); err != nil {
+		return
+	}
+
+	for _, ep := range epData.Episodes {
+		if strings.TrimSpace(ep.ID) == "" {
+			continue
+		}
+		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
+		details.Episodes = append(details.Episodes, core.MediaEpisode{
+			ID:      ep.ID,
+			Title:   ep.Title,
+			Season:  sNum,
+			Episode: eNum,
+			Runtime: ep.Time,
+		})
+	}
 }
 
 // Resolve implements the genuine CNC Verse stream resolution via pinned proxy,

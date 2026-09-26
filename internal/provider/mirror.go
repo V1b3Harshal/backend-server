@@ -164,7 +164,11 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 		Genre:    post.Genre,
 	}
 
+	// Only populate episodes if upstream provides genuine episode items (Series only)
 	for _, ep := range post.Episodes {
+		if strings.TrimSpace(ep.ID) == "" {
+			continue
+		}
 		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
 		details.Episodes = append(details.Episodes, core.MediaEpisode{
 			ID:      ep.ID,
@@ -175,11 +179,16 @@ func (p *BaseMirrorProvider) GetDetails(ctx context.Context, id string) (*core.M
 		})
 	}
 
-	// Fetch additional seasons if available
+	// Fetch additional seasons if available for series
 	if len(post.Season) > 1 {
 		for _, s := range post.Season {
-			if s.ID != "" && s.ID != id {
-				p.fetchSeasonEpisodes(ctx, id, post.Title, s.ID, s.Name, details, ps, cookieStr)
+			seasonID := s.ID
+			if seasonID != "" && seasonID != id {
+				seasonLabel := s.Season
+				if seasonLabel == "" {
+					seasonLabel = s.Name
+				}
+				p.fetchSeasonEpisodes(ctx, id, post.Title, seasonID, seasonLabel, details, ps, cookieStr)
 			}
 		}
 	}
@@ -226,6 +235,9 @@ func (p *BaseMirrorProvider) fetchSeasonEpisodes(
 	}
 
 	for _, ep := range epData.Episodes {
+		if strings.TrimSpace(ep.ID) == "" {
+			continue
+		}
 		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
 		details.Episodes = append(details.Episodes, core.MediaEpisode{
 			ID:      ep.ID,

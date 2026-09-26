@@ -22,8 +22,10 @@ type UpstreamEpisode struct {
 }
 
 type UpstreamSeason struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string `json:"id"`
+	Season string `json:"s"`
+	Name   string `json:"name"`
+	Total  string `json:"ep"`
 }
 
 type UpstreamPostData struct {
