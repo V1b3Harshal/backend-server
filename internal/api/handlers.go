@@ -297,6 +297,38 @@ func (s *Server) HandleFeed(w http.ResponseWriter, r *http.Request) {
 
 	jsonResponse(w, http.StatusOK, feed)
 }
+// HandleOnlineSubtitles handles GET /v1/subtitles?query={title}
+func (s *Server) HandleOnlineSubtitles(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("query"))
+	if q == "" {
+		errorResponse(w, http.StatusBadRequest, "missing 'query' parameter")
+		return
+	}
+
+	cacheKey := fmt.Sprintf("subtitles:%s", q)
+	if cached, ok := s.getCache(cacheKey); ok {
+		jsonResponse(w, http.StatusOK, cached)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	results, err := provider.SearchOnlineSubtitles(ctx, q)
+	if err != nil {
+		GlobalTelemetry.Log("backend", "WARN", "Subtitles", fmt.Sprintf("Online subtitles lookup note for '%s': %v", q, err), nil)
+		jsonResponse(w, http.StatusOK, []core.OnlineSubtitleItem{})
+		return
+	}
+
+	GlobalTelemetry.Log("backend", "INFO", "Subtitles", fmt.Sprintf("Found %d online subtitles for query='%s'", len(results), q), nil)
+	if len(results) > 0 {
+		s.setCache(cacheKey, results, 2*time.Hour)
+	}
+
+	jsonResponse(w, http.StatusOK, results)
+}
+
 
 // HandleHLSPlaylist handles GET /v1/hls/playlist.m3u8?id={id}&provider={prov}&q={quality}
 // Master request (no q): fetches master via pinned proxy, rewrites variants to backend relay URLs.
@@ -405,6 +437,7 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
 	mux.HandleFunc("/v1/feed", s.HandleFeed)
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
+	mux.HandleFunc("/v1/subtitles", s.HandleOnlineSubtitles)
 	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			s.HandleIngestTelemetry(w, r)

@@ -117,11 +117,25 @@ type StreamSubtitle struct {
 	Headers  map[string]string `json:"headers"`
 }
 
+type StreamAudioTrack struct {
+	Language string `json:"language"`
+	Name     string `json:"name"`
+	URL      string `json:"url,omitempty"`
+}
+
 type ResolveResult struct {
-	Title     string           `json:"title"`
-	Provider  string           `json:"provider"`
-	Sources   []StreamSource   `json:"sources"`
-	Subtitles []StreamSubtitle `json:"subtitles"`
+	Title       string             `json:"title"`
+	Provider    string             `json:"provider"`
+	Sources     []StreamSource     `json:"sources"`
+	Subtitles   []StreamSubtitle   `json:"subtitles"`
+	AudioTracks []StreamAudioTrack `json:"audio_tracks,omitempty"`
+}
+
+type OnlineSubtitleItem struct {
+	ID       string `json:"id"`
+	Language string `json:"language"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
 }
 
 // FeedSection represents a single dynamic category slider on the home feed

@@ -32,11 +32,12 @@ type MasterVariant struct {
 
 // ParsedMaster holds the verified upstream master playlist and its constituents.
 type ParsedMaster struct {
-	RawBody   []byte
-	Variants  []MasterVariant
-	Subtitles []core.StreamSubtitle
-	PinnedPS  *client.PinnedSession
-	FetchedAt time.Time
+	RawBody     []byte
+	Variants    []MasterVariant
+	Subtitles   []core.StreamSubtitle
+	AudioTracks []core.StreamAudioTrack
+	PinnedPS    *client.PinnedSession
+	FetchedAt   time.Time
 }
 
 // ResolveWithPinnedPipeline executes the verified upstream genuine playback pipeline:
@@ -46,7 +47,7 @@ type ParsedMaster struct {
 // 4. Validate player response (status: ok, ?in= present, not in=unknown)
 // 5. Fetch master playlist on that same pinned proxy and validate against placeholder patterns
 // 6. On failure: invalidate and retry ONCE on the same proxy
-// 7. Return genuine ResolveResult referencing backend HLS relay
+// 7. Return genuine ResolveResult referencing backend HLS relay with multi-quality and multi-audio support.
 func ResolveWithPinnedPipeline(
 	ctx context.Context,
 	sessionMgr *client.SessionManager,
@@ -58,29 +59,40 @@ func ResolveWithPinnedPipeline(
 		return nil, err
 	}
 
-	bestQuality := "1080p"
-	if len(parsedMaster.Variants) > 0 {
-		bestQuality = parsedMaster.Variants[0].Quality
+	var sources []core.StreamSource
+
+	// 1. Adaptive Auto Stream (Master playlist containing all bitrates & audio tracks)
+	sources = append(sources, core.StreamSource{
+		Quality: "Auto",
+		URL:     fmt.Sprintf("/v1/hls/playlist.m3u8?id=%s&provider=%s", url.QueryEscape(id), url.QueryEscape(provName)),
+		Type:    "hls",
+		Headers: map[string]string{
+			"Referer":    "https://net52.cc",
+			"User-Agent": core.UA_NewTV,
+			"Cookie":     "hd=on",
+		},
+	})
+
+	// 2. Explicit Quality Options (1080p, 720p, 480p)
+	for _, v := range parsedMaster.Variants {
+		sources = append(sources, core.StreamSource{
+			Quality: v.Quality,
+			URL:     fmt.Sprintf("/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s", url.QueryEscape(id), url.QueryEscape(provName), url.QueryEscape(v.Quality)),
+			Type:    "hls",
+			Headers: map[string]string{
+				"Referer":    "https://net52.cc",
+				"User-Agent": core.UA_NewTV,
+				"Cookie":     "hd=on",
+			},
+		})
 	}
 
-	sourceURL := fmt.Sprintf("/v1/hls/playlist.m3u8?id=%s&provider=%s", url.QueryEscape(id), url.QueryEscape(provName))
-
 	return &core.ResolveResult{
-		Title:    title,
-		Provider: provName,
-		Sources: []core.StreamSource{
-			{
-				Quality: bestQuality,
-				URL:     sourceURL,
-				Type:    "hls",
-				Headers: map[string]string{
-					"Referer":    "https://net52.cc",
-					"User-Agent": core.UA_NewTV,
-					"Cookie":     "hd=on",
-				},
-			},
-		},
-		Subtitles: parsedMaster.Subtitles,
+		Title:       title,
+		Provider:    provName,
+		Sources:     sources,
+		Subtitles:   parsedMaster.Subtitles,
+		AudioTracks: parsedMaster.AudioTracks,
 	}, nil
 }
 
@@ -241,13 +253,13 @@ func doResolveHop(
 		return nil, errors.New("master playlist contains zero playable stream variants")
 	}
 
-	log.Printf("[StreamResolver] Genuine master verified for id=%s on proxy %s (role=%s, variants=%d)",
-		id, ps.Proxy(), ps.Role(), len(parsed.Variants))
+	log.Printf("[StreamResolver] Genuine master verified for id=%s on proxy %s (role=%s, variants=%d, audios=%d)",
+		id, ps.Proxy(), ps.Role(), len(parsed.Variants), len(parsed.AudioTracks))
 
 	return parsed, nil
 }
 
-// ParseMasterPlaylist parses variants and subtitles from the master m3u8 body.
+// ParseMasterPlaylist parses variants, subtitles, and audio tracks from the master m3u8 body.
 // Strips \r from all lines before matching.
 func ParseMasterPlaylist(body []byte, ps *client.PinnedSession) (*ParsedMaster, error) {
 	clean := strings.ReplaceAll(string(body), "\r", "")
@@ -255,6 +267,7 @@ func ParseMasterPlaylist(body []byte, ps *client.PinnedSession) (*ParsedMaster, 
 
 	var variants []MasterVariant
 	var subs []core.StreamSubtitle
+	var audios []core.StreamAudioTrack
 
 	var currentRes, currentBw string
 
@@ -286,6 +299,30 @@ func ParseMasterPlaylist(body []byte, ps *client.PinnedSession) (*ParsedMaster, 
 			continue
 		}
 
+		// Extract Audio Tracks (#EXT-X-MEDIA:TYPE=AUDIO)
+		if strings.HasPrefix(trimmed, "#EXT-X-MEDIA:TYPE=AUDIO") {
+			name := "Default"
+			lang := "und"
+			if idx := strings.Index(trimmed, `NAME="`); idx != -1 {
+				p := trimmed[idx+len(`NAME="`):]
+				if q := strings.Index(p, `"`); q != -1 {
+					name = p[:q]
+				}
+			}
+			if idx := strings.Index(trimmed, `LANGUAGE="`); idx != -1 {
+				p := trimmed[idx+len(`LANGUAGE="`):]
+				if q := strings.Index(p, `"`); q != -1 {
+					lang = p[:q]
+				}
+			}
+			audios = append(audios, core.StreamAudioTrack{
+				Language: lang,
+				Name:     name,
+			})
+			continue
+		}
+
+		// Extract Subtitles (#EXT-X-MEDIA:TYPE=SUBTITLES)
 		if strings.HasPrefix(trimmed, "#EXT-X-MEDIA:TYPE=SUBTITLES") {
 			name := "English"
 			lang := "en"
@@ -345,11 +382,12 @@ func ParseMasterPlaylist(body []byte, ps *client.PinnedSession) (*ParsedMaster, 
 	}
 
 	return &ParsedMaster{
-		RawBody:   body,
-		Variants:  variants,
-		Subtitles: subs,
-		PinnedPS:  ps,
-		FetchedAt: time.Now(),
+		RawBody:     body,
+		Variants:    variants,
+		Subtitles:   subs,
+		AudioTracks: audios,
+		PinnedPS:    ps,
+		FetchedAt:   time.Now(),
 	}, nil
 }
 
