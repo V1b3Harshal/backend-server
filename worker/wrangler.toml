@@ -1,21 +1,24 @@
-name = "hprime-edge-worker"
+name = "hrsl-edge-api"
 main = "src/index.ts"
-compatibility_date = "2024-09-23"
+compatibility_date = "2025-02-01"
 compatibility_flags = ["nodejs_compat"]
+
+routes = [
+  { pattern = "backend.hprime.xyz", custom_domain = true }
+]
 
 [vars]
 ENVIRONMENT = "production"
 API_VERSION = "v1"
-RENDER_BACKEND_URL = "https://backend-server-b3uo.onrender.com"
+TURNSTILE_SECRET_KEY = "0x4AAAAAAE_fPd6d6pcfWMSOTkMyhe8q_L0"
+TURNSTILE_SITE_KEY = "0x4AAAAAAE_fPVAw-rCvB9A8"
+CNCVERSE_BASE_URL = "https://hrsl1.onrender.com"
 DEVICE_REGISTRATION_POLICY = "open"
 
-# Cloudflare D1 Serverless SQLite Database
 [[d1_databases]]
 binding = "DB"
-database_name = "hprime-d1"
-database_id = "your-d1-database-id"
+database_name = "hrsl-cache"
+database_id = "0773ad8d-83f6-4bbb-850e-2caa083d7ea2"
 
-# Cloudflare KV Cache
-[[kv_namespaces]]
-binding = "CACHE"
-id = "your-kv-namespace-id"
+[triggers]
+crons = ["*/10 * * * *"]
