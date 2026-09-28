@@ -122,6 +122,9 @@ func main() {
 	}
 
 	server := api.NewServer(provMap, sessionMgr, resolver, cfg.MainURL)
+	if cfg.OriginSecret != "" {
+		server.SetOriginSecret(cfg.OriginSecret)
+	}
 	httpHandler := server.SetupRoutes()
 
 	httpServer := &http.Server{

@@ -1,195 +1,112 @@
-export interface Env {
-	RENDER_BACKEND_URL: string; // e.g. https://backend-server-b3uo.onrender.com
-	API_KEY?: string; // Optional administrative bearer secret
-	APP_SECRET?: string; // Shared HMAC secret for Android client signing
-}
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { Bindings } from './types';
+import { stremioRouter } from './routes/stremio';
+import { authRouter } from './routes/auth';
+import { syncRouter } from './routes/sync';
+import { OriginClient } from './services/originClient';
 
-const DEFAULT_APP_SECRET = "CNC_v2_9f81a74e92b3c401e6a75824b";
+const app = new Hono<{ Bindings: Bindings }>();
 
-async function verifyHmac(secret: string, message: string, expectedHex: string): Promise<boolean> {
-	try {
-		const enc = new TextEncoder();
-		const key = await crypto.subtle.importKey(
-			"raw",
-			enc.encode(secret),
-			{ name: "HMAC", hash: "SHA-256" },
-			false,
-			["sign"]
-		);
-		const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(message));
-		const hex = Array.from(new Uint8Array(sigBuffer))
-			.map((b) => b.toString(16).padStart(2, "0"))
-			.join("");
-		return hex.toLowerCase() === expectedHex.toLowerCase();
-	} catch {
-		return false;
-	}
-}
+// 1. Global CORS Middleware
+app.use('*', cors({
+  origin: '*',
+  allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowHeaders: ['Authorization', 'Content-Type', 'X-Device-Id', 'X-App-Version', 'X-Requested-With'],
+  exposeHeaders: ['Content-Length', 'X-Cache-Status', 'Server-Timing'],
+  maxAge: 86400,
+}));
 
-export default {
-	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-		const url = new URL(request.url);
+// 2. Request Timing Middleware
+app.use('*', async (c, next) => {
+  const start = Date.now();
+  await next();
+  const elapsed = Date.now() - start;
+  c.header('Server-Timing', `edge;dur=${elapsed}`);
+});
 
-		// Global CORS
-		if (request.method === "OPTIONS") {
-			return new Response(null, {
-				status: 204,
-				headers: {
-					"Access-Control-Allow-Origin": "*",
-					"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-					"Access-Control-Allow-Headers":
-						"Authorization, X-App-Timestamp, X-App-Signature, Content-Type, Accept",
-				},
-			});
-		}
+// 3. Health & Status
+app.get('/health', (c) => c.json({ status: 'ok', service: 'hprime-edge-worker', timestamp: Date.now() }));
+app.get('/ping', (c) => c.text('pong'));
 
-		// Health check endpoint
-		if (url.pathname === "/health" || url.pathname === "/ping") {
-			return new Response(
-				JSON.stringify({ status: "edge-ok", timestamp: Date.now() }),
-				{
-					status: 200,
-					headers: {
-						"Content-Type": "application/json",
-						"Access-Control-Allow-Origin": "*",
-					},
-				}
-			);
-		}
+// 4. Stremio Addon Protocol Routes
+// Standard Stremio clients look at both root (/manifest.json) and prefixed (/stremio/manifest.json)
+app.route('/stremio', stremioRouter);
+app.route('/', stremioRouter);
 
-		const backendBase = (
-			env.RENDER_BACKEND_URL || "https://backend-server-b3uo.onrender.com"
-		).replace(/\/+$/, "");
-		const targetURL = `${backendBase}${url.pathname}${url.search}`;
+// 5. Auth & Device Hardware Attestation Routes
+app.route('/api/v1/auth', authRouter);
 
-		// Pass through telemetry, logs, and HLS playlist relay without requiring client HMAC signatures
-		const isUnsignedPassThrough =
-			url.pathname.startsWith("/v1/telemetry") ||
-			url.pathname.startsWith("/v1/logs") ||
-			url.pathname.startsWith("/v1/hls") || url.pathname.startsWith("/v1/feed") || url.pathname.startsWith("/v1/subtitles");
+// 6. Multi-Device Playback Synchronization
+app.route('/api/v1/sync', syncRouter);
 
-		if (isUnsignedPassThrough) {
-			try {
-				const fReq = new Request(targetURL, {
-					method: request.method,
-					headers: request.headers,
-					body: request.method === "POST" ? request.body : undefined,
-				});
-				const res = await fetch(fReq);
-				return new Response(res.body, {
-					status: res.status,
-					headers: {
-						"Content-Type":
-							res.headers.get("Content-Type") || "application/vnd.apple.mpegurl",
-						"Access-Control-Allow-Origin": "*",
-					},
-				});
-			} catch (err: unknown) {
-				const msg = err instanceof Error ? err.message : String(err);
-				return new Response(
-					JSON.stringify({ error: "Pass-through proxy failed", details: msg }),
-					{
-						status: 502,
-						headers: {
-							"Content-Type": "application/json",
-							"Access-Control-Allow-Origin": "*",
-						},
-					}
-				);
-			}
-		}
+// 7. Policy & Kill-switch Route
+app.get('/api/v1/policy', async (c) => {
+  let minVersion = '1.0.0';
+  let latestVersion = '1.1.0';
+  let killSwitch = false;
 
-		// Require GET for upstream proxied queries
-		if (request.method !== "GET") {
-			return new Response(JSON.stringify({ error: "Method not allowed" }), {
-				status: 405,
-				headers: {
-					"Content-Type": "application/json",
-					"Access-Control-Allow-Origin": "*",
-				},
-			});
-		}
+  if (c.env.DB) {
+    try {
+      const rows = await c.env.DB.prepare(
+        "SELECT key, value FROM app_policy WHERE key IN ('min_app_version', 'latest_app_version', 'kill_switch')"
+      ).all<{ key: string; value: string }>();
 
-		// Client App Signature Authentication
-		const appTimestamp = request.headers.get("X-App-Timestamp");
-		const appSignature = request.headers.get("X-App-Signature");
+      if (rows && rows.results) {
+        for (const row of rows.results) {
+          if (row.key === 'min_app_version') minVersion = row.value;
+          if (row.key === 'latest_app_version') latestVersion = row.value;
+          if (row.key === 'kill_switch') killSwitch = row.value === 'true';
+        }
+      }
+    } catch {
+      // Fallback
+    }
+  }
 
-		if (!appTimestamp || !appSignature) {
-			return new Response(
-				JSON.stringify({ error: "Missing authentication signature" }),
-				{
-					status: 401,
-					headers: {
-						"Content-Type": "application/json",
-						"Access-Control-Allow-Origin": "*",
-					},
-				}
-			);
-		}
+  const deviceId = c.req.header('X-Device-Id') || 'unknown';
 
-		const clientTime = parseInt(appTimestamp, 10);
-		const nowSec = Math.floor(Date.now() / 1000);
+  return c.json({
+    success: true,
+    device_id: deviceId,
+    status: killSwitch ? 'suspended' : 'active',
+    min_version: minVersion,
+    latest_version: latestVersion,
+    kill_switch: killSwitch,
+    server_time: Math.floor(Date.now() / 1000),
+  });
+});
 
-		// Replay prevention: Allow 120s maximum clock skew
-		if (isNaN(clientTime) || Math.abs(nowSec - clientTime) > 120) {
-			return new Response(
-				JSON.stringify({ error: "Timestamp expired or invalid device clock" }),
-				{
-					status: 401,
-					headers: {
-						"Content-Type": "application/json",
-						"Access-Control-Allow-Origin": "*",
-					},
-				}
-			);
-		}
+// 8. Relay / Fallback Proxy to Go Backend (Feeds, HLS playlists, Subtitles)
+app.all('/v1/*', async (c) => {
+  const origin = new OriginClient(c.env);
+  const path = c.req.path;
+  const search = new URL(c.req.url).search;
+  
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(c.req.header())) {
+    if (k.toLowerCase() !== 'host') {
+      headers[k] = v;
+    }
+  }
 
-		const query = url.search ? url.search : "";
-		const message = `${request.method}:${url.pathname}:${query}:${appTimestamp}`;
-		const appSecret = env.APP_SECRET || DEFAULT_APP_SECRET;
+  try {
+    const upstreamRes = await origin.fetchOrigin(`${path}${search}`, {
+      method: c.req.method,
+      headers,
+      body: c.req.method !== 'GET' && c.req.method !== 'HEAD' ? await c.req.raw.arrayBuffer() : undefined,
+    });
 
-		const isValid = await verifyHmac(appSecret, message, appSignature);
-		if (!isValid) {
-			return new Response(
-				JSON.stringify({ error: "Invalid signature" }),
-				{
-					status: 403,
-					headers: {
-						"Content-Type": "application/json",
-						"Access-Control-Allow-Origin": "*",
-					},
-				}
-			);
-		}
+    const respHeaders = new Headers(upstreamRes.headers);
+    respHeaders.set('Access-Control-Allow-Origin', '*');
+    return new Response(upstreamRes.body, {
+      status: upstreamRes.status,
+      headers: respHeaders,
+    });
+  } catch (err: any) {
+    console.error(`Upstream proxy error for ${path}:`, err);
+    return c.json({ success: false, error: 'Origin service unavailable', details: err.message }, 502);
+  }
+});
 
-		// Forward legitimate request to Render backend
-		try {
-			const backendReq = new Request(targetURL, {
-				method: request.method,
-				headers: request.headers,
-			});
-
-			const backendRes = await fetch(backendReq);
-			return new Response(backendRes.body, {
-				status: backendRes.status,
-				headers: {
-					"Content-Type":
-						backendRes.headers.get("Content-Type") || "application/json",
-					"Access-Control-Allow-Origin": "*",
-				},
-			});
-		} catch (err: unknown) {
-			const msg = err instanceof Error ? err.message : String(err);
-			return new Response(
-				JSON.stringify({ error: "Edge Gateway fetch failed", details: msg }),
-				{
-					status: 502,
-					headers: {
-						"Content-Type": "application/json",
-						"Access-Control-Allow-Origin": "*",
-					},
-				}
-			);
-		}
-	},
-};
+export default app;

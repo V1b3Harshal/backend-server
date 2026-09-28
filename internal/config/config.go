@@ -12,6 +12,7 @@ type Config struct {
 	Proxies        []string
 	WebshareTokens []string
 	DebugUpstream  bool
+	OriginSecret   string
 }
 
 func Load() *Config {
@@ -56,6 +57,11 @@ func Load() *Config {
 
 	debugUpstream := os.Getenv("DEBUG_UPSTREAM") == "true" || os.Getenv("CNC_DEBUG") == "1"
 
+	originSecret := os.Getenv("CF_ORIGIN_SECRET")
+	if originSecret == "" {
+		originSecret = os.Getenv("ORIGIN_SECRET")
+	}
+
 	return &Config{
 		Port:           port,
 		MainURL:        mainURL,
@@ -63,5 +69,6 @@ func Load() *Config {
 		Proxies:        proxies,
 		WebshareTokens: tokens,
 		DebugUpstream:  debugUpstream,
+		OriginSecret:   originSecret,
 	}
 }

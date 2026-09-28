@@ -15,13 +15,14 @@ import (
 )
 
 type Server struct {
-	providers   map[string]provider.Provider
-	sessionMgr  *client.SessionManager
-	resolver    *client.DomainResolver
-	mainURL     string
-	cacheMu     sync.RWMutex
-	cache       map[string]cacheEntry
-	hlsMasterMu sync.Mutex
+	providers    map[string]provider.Provider
+	sessionMgr   *client.SessionManager
+	resolver     *client.DomainResolver
+	mainURL      string
+	cacheMu      sync.RWMutex
+	cache        map[string]cacheEntry
+	hlsMasterMu  sync.Mutex
+	originSecret string
 }
 
 type cacheEntry struct {
@@ -42,6 +43,10 @@ func NewServer(
 		mainURL:    mainURL,
 		cache:      make(map[string]cacheEntry),
 	}
+}
+
+func (s *Server) SetOriginSecret(secret string) {
+	s.originSecret = secret
 }
 
 func (s *Server) getCache(key string) (any, bool) {
@@ -438,6 +443,11 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/feed", s.HandleFeed)
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
 	mux.HandleFunc("/v1/subtitles", s.HandleOnlineSubtitles)
+	// Stremio Addon Protocol v3 Endpoints
+	mux.HandleFunc("/manifest.json", s.HandleStremioManifest)
+	mux.HandleFunc("/catalog/", s.HandleStremioCatalog)
+	mux.HandleFunc("/stream/", s.HandleStremioStream)
+	mux.HandleFunc("/subtitles/", s.HandleStremioSubtitles)
 	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			s.HandleIngestTelemetry(w, r)
@@ -453,7 +463,7 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/api/post", s.HandleLegacyPost)
 	mux.HandleFunc("/api/streams", s.HandleLegacyStreams)
 
-	// Global CORS and Header wrapper
+	// Global CORS & Origin Protection wrapper
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -462,6 +472,16 @@ func (s *Server) SetupRoutes() http.Handler {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
+
+		// Enforce X-Origin-Secret verification if configured (bypass /health and /ping)
+		if s.originSecret != "" && r.URL.Path != "/health" && r.URL.Path != "/ping" {
+			reqSecret := r.Header.Get("X-Origin-Secret")
+			if reqSecret == "" || reqSecret != s.originSecret {
+				http.Error(w, "Forbidden: Direct origin access blocked. Requests must originate from Edge Worker Gateway.", http.StatusForbidden)
+				return
+			}
+		}
+
 		mux.ServeHTTP(w, r)
 	})
 }

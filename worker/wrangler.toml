@@ -1,6 +1,21 @@
-name = "cncverse-edge-worker"
+name = "hprime-edge-worker"
 main = "src/index.ts"
-compatibility_date = "2024-04-01"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
+ENVIRONMENT = "production"
+API_VERSION = "v1"
 RENDER_BACKEND_URL = "https://backend-server-b3uo.onrender.com"
+DEVICE_REGISTRATION_POLICY = "open"
+
+# Cloudflare D1 Serverless SQLite Database
+[[d1_databases]]
+binding = "DB"
+database_name = "hprime-d1"
+database_id = "your-d1-database-id"
+
+# Cloudflare KV Cache
+[[kv_namespaces]]
+binding = "CACHE"
+id = "your-kv-namespace-id"

@@ -1,0 +1,370 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"cncverse-service/internal/provider"
+)
+
+type StremioManifest struct {
+	ID          string           `json:"id"`
+	Version     string           `json:"version"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Resources   []string         `json:"resources"`
+	Types       []string         `json:"types"`
+	Catalogs    []StremioCatalog `json:"catalogs"`
+	IDPrefixes  []string         `json:"idPrefixes"`
+}
+
+type StremioCatalog struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type StremioStream struct {
+	Name          string         `json:"name"`
+	Title         string         `json:"title"`
+	URL           string         `json:"url"`
+	BehaviorHints map[string]any `json:"behaviorHints,omitempty"`
+}
+
+type StremioStreamsResponse struct {
+	Streams []StremioStream `json:"streams"`
+}
+
+type StremioMeta struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Poster      string `json:"poster,omitempty"`
+	Description string `json:"description,omitempty"`
+	Year        string `json:"year,omitempty"`
+}
+
+type StremioCatalogResponse struct {
+	Metas []StremioMeta `json:"metas"`
+}
+
+type StremioSubtitle struct {
+	ID   string `json:"id"`
+	Lang string `json:"lang"`
+	URL  string `json:"url"`
+}
+
+type StremioSubtitlesResponse struct {
+	Subtitles []StremioSubtitle `json:"subtitles"`
+}
+
+// HandleStremioManifest serves standard Stremio Addon Protocol v3 manifest
+func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
+	manifest := StremioManifest{
+		ID:          "org.cncverse.addon",
+		Version:     "2.0.0",
+		Name:        "CNC Verse Streams",
+		Description: "Watch movies and series from Netflix, Prime Video, HotStar, and Disney with genuine 1080p relay streams and multi-audio support.",
+		Resources:   []string{"stream", "catalog", "subtitles"},
+		Types:       []string{"movie", "series"},
+		Catalogs: []StremioCatalog{
+			{
+				Type: "movie",
+				ID:   "cncverse_trending_movies",
+				Name: "CNC Verse Trending Movies",
+			},
+			{
+				Type: "series",
+				ID:   "cncverse_trending_series",
+				Name: "CNC Verse Trending Series",
+			},
+		},
+		IDPrefixes: []string{"tt", "cnc_"},
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	_ = json.NewEncoder(w).Encode(manifest)
+}
+
+// HandleStremioCatalog handles GET /catalog/{type}/{id}.json
+func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/catalog/")
+	path = strings.TrimSuffix(path, ".json")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		jsonResponse(w, http.StatusOK, StremioCatalogResponse{Metas: []StremioMeta{}})
+		return
+	}
+
+	mtype := parts[0]
+	catalogID := parts[1]
+
+	cacheKey := fmt.Sprintf("stremio:cat:%s:%s", mtype, catalogID)
+	if cached, ok := s.getCache(cacheKey); ok {
+		jsonResponse(w, http.StatusOK, cached)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	p := s.providers["nf"]
+	if p == nil {
+		jsonResponse(w, http.StatusOK, StremioCatalogResponse{Metas: []StremioMeta{}})
+		return
+	}
+
+	feed, err := p.GetFeed(ctx)
+	if err != nil || feed == nil {
+		jsonResponse(w, http.StatusOK, StremioCatalogResponse{Metas: []StremioMeta{}})
+		return
+	}
+
+	var metas []StremioMeta
+	for _, sec := range feed.Sections {
+		for _, item := range sec.Items {
+			metas = append(metas, StremioMeta{
+				ID:     fmt.Sprintf("cnc_%s", item.ID),
+				Type:   mtype,
+				Name:   item.Title,
+				Poster: item.PosterURL,
+			})
+			if len(metas) >= 30 {
+				break
+			}
+		}
+		if len(metas) >= 30 {
+			break
+		}
+	}
+
+	resp := StremioCatalogResponse{Metas: metas}
+	s.setCache(cacheKey, resp, 1*time.Hour)
+	jsonResponse(w, http.StatusOK, resp)
+}
+
+// HandleStremioStream handles GET /stream/{type}/{id}.json
+// Supports both IMDb IDs (tt...) and direct CNC IDs (cnc_...)
+func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/stream/")
+	path = strings.TrimSuffix(path, ".json")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: []StremioStream{}})
+		return
+	}
+
+	mtype := parts[0]
+	rawID := parts[1]
+
+	scheme := "https"
+	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
+		scheme = "http"
+	}
+	host := r.Host
+	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+		host = xfh
+	}
+	selfBase := fmt.Sprintf("%s://%s", scheme, host)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+
+	var streams []StremioStream
+
+	// Case 1: Direct CNC ID (e.g. cnc_82023350 or 82023350)
+	if strings.HasPrefix(rawID, "cnc_") || (!strings.HasPrefix(rawID, "tt") && !strings.Contains(rawID, ":")) {
+		cleanID := strings.TrimPrefix(rawID, "cnc_")
+		streams = s.buildStremioStreamsForID(ctx, selfBase, cleanID, "Stream", "desktop_nf")
+		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
+		return
+	}
+
+	// Case 2: IMDb ID (e.g. tt1375666 or tt5753856:1:1)
+	if strings.HasPrefix(rawID, "tt") {
+		imdbID := rawID
+		season := 1
+		episode := 1
+
+		if strings.Contains(rawID, ":") {
+			idParts := strings.Split(rawID, ":")
+			imdbID = idParts[0]
+			if len(idParts) >= 3 {
+				if sNum, err := strconv.Atoi(idParts[1]); err == nil {
+					season = sNum
+				}
+				if eNum, err := strconv.Atoi(idParts[2]); err == nil {
+					episode = eNum
+				}
+			}
+		}
+
+		titleName := resolveImdbTitle(ctx, imdbID, mtype == "series")
+		if titleName == "" {
+			jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: []StremioStream{}})
+			return
+		}
+
+		// Search upstream for matching title
+		targetID := ""
+		for _, provKey := range []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"} {
+			prov := s.providers[provKey]
+			if prov == nil {
+				continue
+			}
+			items, err := prov.Search(ctx, titleName)
+			if err != nil || len(items) == 0 {
+				continue
+			}
+
+			if mtype == "movie" {
+				targetID = items[0].ID
+				streams = append(streams, s.buildStremioStreamsForID(ctx, selfBase, targetID, titleName, provKey)...)
+				break
+			} else {
+				// Series: fetch details to get exact episode ID
+				details, err := prov.GetDetails(ctx, items[0].ID)
+				if err == nil && details != nil {
+					for _, ep := range details.Episodes {
+						if ep.Season == season && ep.Episode == episode {
+							targetID = ep.ID
+							epTitle := fmt.Sprintf("%s - S%dE%d", titleName, season, episode)
+							streams = append(streams, s.buildStremioStreamsForID(ctx, selfBase, targetID, epTitle, provKey)...)
+							break
+						}
+					}
+					if len(streams) > 0 {
+						break
+					}
+				}
+			}
+		}
+	}
+
+	jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
+}
+
+// buildStremioStreamsForID constructs stream entries pointing to backend HLS relay
+func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, title, provider string) []StremioStream {
+	var streams []StremioStream
+
+	// 1080p Stream
+	url1080 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=1080p", selfBase, url.QueryEscape(id), url.QueryEscape(provider))
+	streams = append(streams, StremioStream{
+		Name:  "CNC Verse [1080p]",
+		Title: fmt.Sprintf("⚡ 1080p Full HD • NewTV Direct Relay\n%s • Multi-Audio • Subtitles", title),
+		URL:   url1080,
+		BehaviorHints: map[string]any{
+			"notWebReady": false,
+		},
+	})
+
+	// 720p Stream
+	url720 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=720p", selfBase, url.QueryEscape(id), url.QueryEscape(provider))
+	streams = append(streams, StremioStream{
+		Name:  "CNC Verse [720p]",
+		Title: fmt.Sprintf("⚡ 720p HD • NewTV Direct Relay\n%s • Fast Buffer", title),
+		URL:   url720,
+		BehaviorHints: map[string]any{
+			"notWebReady": false,
+		},
+	})
+
+	// Mobile Stream
+	mobProv := strings.TrimPrefix(provider, "desktop_")
+	urlMob := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s", selfBase, url.QueryEscape(id), url.QueryEscape(mobProv))
+	streams = append(streams, StremioStream{
+		Name:  "CNC Verse Mobile",
+		Title: fmt.Sprintf("📱 1080p Mobile Engine\n%s • High Speed Stream", title),
+		URL:   urlMob,
+		BehaviorHints: map[string]any{
+			"notWebReady": false,
+		},
+	})
+
+	return streams
+}
+
+// HandleStremioSubtitles handles GET /subtitles/{type}/{id}.json
+func (s *Server) HandleStremioSubtitles(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/subtitles/")
+	path = strings.TrimSuffix(path, ".json")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		jsonResponse(w, http.StatusOK, StremioSubtitlesResponse{Subtitles: []StremioSubtitle{}})
+		return
+	}
+
+	rawID := parts[1]
+	cleanID := strings.TrimPrefix(rawID, "cnc_")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, "nf", cleanID)
+	if err != nil || parsedMaster == nil {
+		jsonResponse(w, http.StatusOK, StremioSubtitlesResponse{Subtitles: []StremioSubtitle{}})
+		return
+	}
+
+	var subs []StremioSubtitle
+	for idx, s := range parsedMaster.Subtitles {
+		vttURL := s.URL
+		if strings.HasSuffix(vttURL, ".m3u8") {
+			vttURL = strings.TrimSuffix(vttURL, ".m3u8") + ".vtt"
+		}
+		subs = append(subs, StremioSubtitle{
+			ID:   fmt.Sprintf("sub_%d", idx+1),
+			Lang: s.Language,
+			URL:  vttURL,
+		})
+	}
+
+	jsonResponse(w, http.StatusOK, StremioSubtitlesResponse{Subtitles: subs})
+}
+
+func resolveImdbTitle(ctx context.Context, imdbID string, isSeries bool) string {
+	client := &http.Client{Timeout: 8 * time.Second}
+	mtype := "movie"
+	if isSeries {
+		mtype = "series"
+	}
+	url := fmt.Sprintf("https://v3-cinemeta.strem.io/meta/%s/%s.json", mtype, imdbID)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+
+	resp, err := client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return ""
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return ""
+	}
+
+	var data struct {
+		Meta struct {
+			Name string `json:"name"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(body, &data); err == nil {
+		return data.Meta.Name
+	}
+	return ""
+}
