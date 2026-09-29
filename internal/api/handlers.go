@@ -434,7 +434,7 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment"
+	relayBase := "https://backend.hprime.xyz/v1/hls/segment"
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
 		relayBase = selfBase + "/v1/hls/segment"
 	}
@@ -515,7 +515,7 @@ func (s *Server) HandleHLSAudioPlaylist(w http.ResponseWriter, r *http.Request) 
 		}
 		s.setCache(fmt.Sprintf("master:%s:%s", provKey, id), parsedMaster, 45*time.Minute)
 	}
-	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment"
+	relayBase := "https://backend.hprime.xyz/v1/hls/segment"
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
 		relayBase = selfBase + "/v1/hls/segment"
 	}

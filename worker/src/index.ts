@@ -77,7 +77,7 @@ app.get('/api/v1/policy', async (c) => {
   });
 });
 
-// 8. High-Performance Segment Proxy with Bunny CDN Edge Caching
+// 8. High-Performance Segment Proxy with Cloudflare Global Edge Caching
 const handleSegmentProxy = async (c: any) => {
   const targetUrl = c.req.query('url');
   if (!targetUrl) {
@@ -90,31 +90,51 @@ const handleSegmentProxy = async (c: any) => {
       return c.text('invalid protocol', 400);
     }
 
-    const headers: Record<string, string> = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-      'Referer': 'https://netmirror.app/',
-    };
+    // Check Cloudflare Edge Cache first
+    const cache = (caches as any).default;
+    const cacheKey = new Request(c.req.url, c.req.raw);
+    const cachedResp = await cache.match(cacheKey);
+    if (cachedResp) {
+      const hitHeaders = new Headers(cachedResp.headers);
+      hitHeaders.set('CF-Edge-Cache', 'HIT');
+      return new Response(cachedResp.body, {
+        status: cachedResp.status,
+        headers: hitHeaders,
+      });
+    }
 
-    // Do NOT forward Range headers for HLS segments: each segment is an atomic 5s chunk.
-    // Fetching the whole chunk guarantees CDNs never cache a 206 partial slice as a 200 response.
+    // Forward to Render Go backend which NetMirror CDN allows
+    const renderBackend = (c.env?.RENDER_BACKEND_URL || 'https://backend-server-b3uo.onrender.com').replace(/\/+$/, '');
+    const upstreamUrl = `${renderBackend}${c.req.path}?url=${encodeURIComponent(targetUrl)}`;
 
-    const resp = await fetch(targetUrl, {
+    const resp = await fetch(upstreamUrl, {
       method: 'GET',
-      headers,
     });
 
-    const respHeaders = new Headers(resp.headers);
+    if (!resp.ok) {
+      return new Response(resp.body, { status: resp.status });
+    }
+
+    const buffer = await resp.arrayBuffer();
+    const respHeaders = new Headers();
     respHeaders.set('Access-Control-Allow-Origin', '*');
     respHeaders.set('Access-Control-Allow-Headers', '*');
     respHeaders.set('Cache-Control', 'public, max-age=604800, immutable');
     respHeaders.set('Accept-Ranges', 'bytes');
-    // NetMirror disguises MPEG-TS packets as .jpg or .js; always force video/mp2t for player extractors
     respHeaders.set('Content-Type', 'video/mp2t');
+    respHeaders.set('Content-Length', buffer.byteLength.toString());
 
-    return new Response(resp.body, {
-      status: resp.status,
+    const edgeResponse = new Response(buffer, {
+      status: 200,
       headers: respHeaders,
     });
+
+    // Store in Cloudflare Edge Cache asynchronously
+    if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+      c.executionCtx.waitUntil(cache.put(cacheKey, edgeResponse.clone()));
+    }
+
+    return edgeResponse;
   } catch (err: any) {
     console.error('Segment proxy error:', err);
     return c.text(`Segment proxy error: ${err?.message || err}`, 502);
