@@ -129,16 +129,18 @@ app.all('/v1/*', async (c) => {
   const origin = new OriginClient(c.env);
   const path = c.req.path;
   const search = new URL(c.req.url).search;
-  
+
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(c.req.header())) {
     if (k.toLowerCase() !== 'host') {
       headers[k] = v;
     }
   }
+  headers['x-forwarded-host'] = 'backend.hprime.xyz';
+  headers['x-forwarded-proto'] = 'https';
 
   try {
-    const upstreamRes = await origin.fetchOrigin(`${path}${search}`, {
+    const upstreamRes = await origin.fetchOrigin(path + search, {
       method: c.req.method,
       headers,
       body: c.req.method !== 'GET' && c.req.method !== 'HEAD' ? await c.req.raw.arrayBuffer() : undefined,
@@ -146,13 +148,16 @@ app.all('/v1/*', async (c) => {
 
     const respHeaders = new Headers(upstreamRes.headers);
     respHeaders.set('Access-Control-Allow-Origin', '*');
+    if (path.endsWith('.m3u8') || path.includes('/v1/hls/')) {
+      respHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
     return new Response(upstreamRes.body, {
       status: upstreamRes.status,
       headers: respHeaders,
     });
   } catch (err: any) {
-    console.error(`Upstream proxy error for ${path}:`, err);
-    return c.json({ success: false, error: 'Origin service unavailable', details: err.message }, 502);
+    console.error('Upstream proxy error for ' + path + ':', err);
+    return c.json({ success: false, error: 'Origin service unavailable', details: err?.message || String(err) }, 502);
   }
 });
 

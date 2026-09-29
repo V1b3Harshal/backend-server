@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -380,6 +379,7 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 		if body, ok := cached.([]byte); ok {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)
 			return
@@ -398,16 +398,15 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 
 	if quality == "" {
 		// Serve rewritten master playlist
-		// In production, variant stream URLs must always route through the Bunny CDN relay
+		// In production, variant stream URLs route through the Cloudflare Worker gateway (backend.hprime.xyz).
 		// (or through selfBase if running locally in test/dev mode).
-		variantBase := "https://uncanny-stream.b-cdn.net"
+		variantBase := "https://backend.hprime.xyz"
 		if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
 			variantBase = selfBase
-		} else if os.Getenv("BUNNY_CDN_HOST") != "" {
-			variantBase = "https://" + strings.TrimPrefix(os.Getenv("BUNNY_CDN_HOST"), "https://")
 		}
 
 		rewritten := provider.RewriteMasterPlaylist(parsedMaster, variantBase, id, provKey)

@@ -68,19 +68,26 @@ export async function maskAndAccelerateStreams(
     try {
       const parsedUrl = new URL(stream.url);
       const pathname = parsedUrl.pathname;
-      const params: Record<string, string> = {};
-      parsedUrl.searchParams.forEach((val, key) => {
-        params[key] = val;
-      });
 
-      // Sign and route through Bunny CDN edge
-      const securedUrl = await signBunnyStreamUrl(pathname, params, ttlSeconds);
+      // For HLS playlists (.m3u8), route via the Cloudflare Edge Worker gateway (backend.hprime.xyz).
+      // The child playlist dynamically references MPEG-TS segments accelerated and cached by Bunny CDN.
+      // Routing .m3u8 playlists through Bunny CDN causes static path cache collisions on variants.
+      let targetUrl: string;
+      if (pathname.endsWith('.m3u8') || pathname.includes('/v1/hls/')) {
+        targetUrl = `https://backend.hprime.xyz${pathname}${parsedUrl.search}`;
+      } else {
+        const params: Record<string, string> = {};
+        parsedUrl.searchParams.forEach((val, key) => {
+          params[key] = val;
+        });
+        targetUrl = await signBunnyStreamUrl(pathname, params, ttlSeconds);
+      }
 
       securedStreams.push({
         ...stream,
         name: stream.name?.replace('CNC Verse', '⚡ HPrime Turbo [Bunny]') || '⚡ HPrime Turbo',
         title: `${stream.title || ''}\n🛡️ Protected by Uncanny CDN Edge Relay`,
-        url: securedUrl,
+        url: targetUrl,
         behaviorHints: {
           ...stream.behaviorHints,
           notWebReady: false,

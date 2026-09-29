@@ -375,7 +375,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, title, provider string) []StremioStream {
 	var streams []StremioStream
 
-	streamBase := "https://uncanny-stream.b-cdn.net"
+	streamBase := "https://backend.hprime.xyz"
 	if strings.Contains(selfBase, "localhost") || strings.Contains(selfBase, "127.0.0.1") {
 		streamBase = selfBase
 	}
