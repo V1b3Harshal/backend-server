@@ -299,10 +299,33 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 
 	var streams []StremioStream
 
-	// Case 1: Direct CNC ID (e.g. cnc_82023350 or 82023350)
+	// Case 1: Direct CNC ID (e.g. cnc_82023350 or 82023350 or 0IH8...)
 	if strings.HasPrefix(rawID, "cnc_") || (!strings.HasPrefix(rawID, "tt") && !strings.Contains(rawID, ":")) {
 		cleanID := strings.TrimPrefix(rawID, "cnc_")
-		streams = s.buildStremioStreamsForID(ctx, selfBase, cleanID, "Stream", "desktop_nf")
+		defaultProv := "desktop_nf"
+		if strings.HasPrefix(cleanID, "pv_") {
+			cleanID = strings.TrimPrefix(cleanID, "pv_")
+			defaultProv = "desktop_pv"
+		} else if strings.HasPrefix(cleanID, "hs_") {
+			cleanID = strings.TrimPrefix(cleanID, "hs_")
+			defaultProv = "desktop_hs"
+		} else if strings.HasPrefix(cleanID, "dp_") {
+			cleanID = strings.TrimPrefix(cleanID, "dp_")
+			defaultProv = "desktop_dp"
+		} else {
+			isNumeric := true
+			for _, c := range cleanID {
+				if c < '0' || c > '9' {
+					isNumeric = false
+					break
+				}
+			}
+			if !isNumeric {
+				defaultProv = "desktop_pv"
+			}
+		}
+
+		streams = s.buildStremioStreamsForID(ctx, selfBase, cleanID, "Stream", defaultProv)
 		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
 		return
 	}
