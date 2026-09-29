@@ -18,7 +18,7 @@ func NewDisneyStudioProvider(
 ) *DisneyStudioProvider {
 	base := NewBaseMirrorProvider(
 		displayName,
-		"dp",
+		"hs",
 		mainURL,
 		"/mobile/hs/search.php?s=",
 		"/mobile/hs/post.php?id=",

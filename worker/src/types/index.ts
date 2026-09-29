@@ -82,6 +82,11 @@ export interface StremioStream {
       response?: Record<string, string>;
     };
   };
+  subtitles?: Array<{
+    id: string;
+    lang: string;
+    url: string;
+  }>;
 }
 
 export interface StremioStreamsResponse {

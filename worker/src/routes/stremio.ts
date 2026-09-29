@@ -235,5 +235,10 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
  * Subtitles endpoint
  */
 stremioRouter.get('/subtitles/:type/:id', async (c) => {
-  return c.json({ subtitles: [] });
+  const type = c.req.param('type');
+  const rawId = c.req.param('id');
+  const id = rawId.replace(/\.json$/, '');
+  const origin = new OriginClient(c.env);
+  const subs = await origin.getSubtitles(type, id);
+  return c.json(subs);
 });

@@ -33,10 +33,11 @@ type StremioCatalog struct {
 }
 
 type StremioStream struct {
-	Name          string         `json:"name"`
-	Title         string         `json:"title"`
-	URL           string         `json:"url"`
-	BehaviorHints map[string]any `json:"behaviorHints,omitempty"`
+	Name          string            `json:"name"`
+	Title         string            `json:"title"`
+	URL           string            `json:"url"`
+	BehaviorHints map[string]any    `json:"behaviorHints,omitempty"`
+	Subtitles     []StremioSubtitle `json:"subtitles,omitempty"`
 }
 
 type StremioStreamsResponse struct {
@@ -403,39 +404,65 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		streamBase = selfBase
 	}
 
-	// 1080p Stream
-	url1080 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=1080p", streamBase, url.QueryEscape(id), url.QueryEscape(provider))
-	streams = append(streams, StremioStream{
-		Name:  "CNC Verse [1080p]",
-		Title: fmt.Sprintf("⚡ 1080p Full HD • NewTV Direct Relay\n%s • Multi-Audio • Subtitles", title),
-		URL:   url1080,
-		BehaviorHints: map[string]any{
-			"notWebReady": false,
-		},
-	})
-
-	// 720p Stream
-	url720 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=720p", streamBase, url.QueryEscape(id), url.QueryEscape(provider))
-	streams = append(streams, StremioStream{
-		Name:  "CNC Verse [720p]",
-		Title: fmt.Sprintf("⚡ 720p HD • NewTV Direct Relay\n%s • Fast Buffer", title),
-		URL:   url720,
-		BehaviorHints: map[string]any{
-			"notWebReady": false,
-		},
-	})
-
-	// Mobile Stream
+	desktopProv := provider
+	if !strings.HasPrefix(desktopProv, "desktop_") {
+		desktopProv = "desktop_" + desktopProv
+	}
 	mobProv := strings.TrimPrefix(provider, "desktop_")
-	urlMob := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s", streamBase, url.QueryEscape(id), url.QueryEscape(mobProv))
-	streams = append(streams, StremioStream{
-		Name:  "CNC Verse Mobile",
-		Title: fmt.Sprintf("📱 1080p Mobile Engine\n%s • High Speed Stream", title),
-		URL:   urlMob,
-		BehaviorHints: map[string]any{
-			"notWebReady": false,
-		},
+
+	// Collect subtitles (NetMirror upstream VTT)
+	var subs []StremioSubtitle
+	subs = append(subs, StremioSubtitle{
+		ID:   "upstream_eng",
+		Lang: "English",
+		URL:  fmt.Sprintf("https://s35.freecdn34.top/subs/%s/eng.vtt", id),
 	})
+
+	// 1. CNCVerse Desktop Streams (NewTV Direct Relay - Full Multi-Audio & Subtitles)
+	for _, q := range []string{"1080p", "720p", "480p"} {
+		urlQ := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s",
+			streamBase, url.QueryEscape(id), url.QueryEscape(desktopProv), url.QueryEscape(q))
+
+		desc := "Full HD • Multi-Audio & Subtitles"
+		if q == "720p" {
+			desc = "HD • Fast Buffer"
+		} else if q == "480p" {
+			desc = "SD • Data Saver"
+		}
+
+		streams = append(streams, StremioStream{
+			Name:  fmt.Sprintf("CNCVerse Desktop [%s]", q),
+			Title: fmt.Sprintf("⚡ %s • NewTV Direct Relay\n%s • %s", q, title, desc),
+			URL:   urlQ,
+			BehaviorHints: map[string]any{
+				"notWebReady": false,
+			},
+			Subtitles: subs,
+		})
+	}
+
+	// 2. CNCVerse Mobile Streams (Mobile Direct Relay - High Speed Stream)
+	for _, q := range []string{"1080p", "720p", "480p"} {
+		urlQ := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s",
+			streamBase, url.QueryEscape(id), url.QueryEscape(mobProv), url.QueryEscape(q))
+
+		desc := "Full HD • Multi-Audio & Subtitles"
+		if q == "720p" {
+			desc = "HD • Fast Buffer"
+		} else if q == "480p" {
+			desc = "SD • Data Saver"
+		}
+
+		streams = append(streams, StremioStream{
+			Name:  fmt.Sprintf("CNCVerse Mobile [%s]", q),
+			Title: fmt.Sprintf("📱 %s • Mobile Direct Relay\n%s • %s", q, title, desc),
+			URL:   urlQ,
+			BehaviorHints: map[string]any{
+				"notWebReady": false,
+			},
+			Subtitles: subs,
+		})
+	}
 
 	return streams
 }
@@ -450,29 +477,85 @@ func (s *Server) HandleStremioSubtitles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	mtype := parts[0]
 	rawID := parts[1]
 	cleanID := strings.TrimPrefix(rawID, "cnc_")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, "nf", cleanID)
-	if err != nil || parsedMaster == nil {
-		jsonResponse(w, http.StatusOK, StremioSubtitlesResponse{Subtitles: []StremioSubtitle{}})
-		return
+	if strings.HasPrefix(rawID, "tt") {
+		imdbID := rawID
+		season := 1
+		episode := 1
+		if strings.Contains(rawID, ":") {
+			idParts := strings.Split(rawID, ":")
+			imdbID = idParts[0]
+			if len(idParts) >= 3 {
+				if sNum, err := strconv.Atoi(idParts[1]); err == nil {
+					season = sNum
+				}
+				if eNum, err := strconv.Atoi(idParts[2]); err == nil {
+					episode = eNum
+				}
+			}
+		}
+
+		titleName := resolveImdbTitle(ctx, imdbID, mtype == "series")
+		if titleName != "" {
+			for _, provKey := range []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"} {
+				prov := s.providers[provKey]
+				if prov == nil {
+					continue
+				}
+				items, err := prov.Search(ctx, titleName)
+				if err != nil || len(items) == 0 {
+					continue
+				}
+				if mtype == "movie" {
+					cleanID = items[0].ID
+					break
+				} else {
+					details, err := prov.GetDetails(ctx, items[0].ID)
+					if err == nil && details != nil {
+						for _, ep := range details.Episodes {
+							if ep.Season == season && ep.Episode == episode {
+								cleanID = ep.ID
+								break
+							}
+						}
+						if cleanID != "" && cleanID != rawID {
+							break
+						}
+					}
+				}
+			}
+		}
 	}
 
 	var subs []StremioSubtitle
-	for idx, s := range parsedMaster.Subtitles {
-		vttURL := s.URL
-		if strings.HasSuffix(vttURL, ".m3u8") {
-			vttURL = strings.TrimSuffix(vttURL, ".m3u8") + ".vtt"
+	subs = append(subs, StremioSubtitle{
+		ID:   "upstream_eng",
+		Lang: "English",
+		URL:  fmt.Sprintf("https://s35.freecdn34.top/subs/%s/eng.vtt", cleanID),
+	})
+
+	for _, p := range []string{"hs", "nf", "pv"} {
+		parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, p, cleanID)
+		if err == nil && parsedMaster != nil && len(parsedMaster.Subtitles) > 0 {
+			for idx, sub := range parsedMaster.Subtitles {
+				vttURL := sub.URL
+				if strings.HasSuffix(vttURL, ".m3u8") {
+					vttURL = strings.TrimSuffix(vttURL, ".m3u8") + ".vtt"
+				}
+				subs = append(subs, StremioSubtitle{
+					ID:   fmt.Sprintf("sub_%s_%d", p, idx+1),
+					Lang: sub.Language,
+					URL:  vttURL,
+				})
+			}
+			break
 		}
-		subs = append(subs, StremioSubtitle{
-			ID:   fmt.Sprintf("sub_%d", idx+1),
-			Lang: s.Language,
-			URL:  vttURL,
-		})
 	}
 
 	jsonResponse(w, http.StatusOK, StremioSubtitlesResponse{Subtitles: subs})

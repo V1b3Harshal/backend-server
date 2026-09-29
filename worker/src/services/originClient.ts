@@ -73,4 +73,23 @@ export class OriginClient {
       return { metas: [] };
     }
   }
+
+  /**
+   * Resolves subtitles from origin service
+   */
+  async getSubtitles(type: string, id: string): Promise<{ subtitles: Array<{ id: string; lang: string; url: string }> }> {
+    const path = `/subtitles/${type}/${id}.json`;
+    const res = await this.fetchOrigin(path, { method: 'GET' });
+
+    if (!res.ok) {
+      return { subtitles: [] };
+    }
+
+    try {
+      const data = await res.json() as { subtitles: Array<{ id: string; lang: string; url: string }> };
+      return data && Array.isArray(data.subtitles) ? data : { subtitles: [] };
+    } catch {
+      return { subtitles: [] };
+    }
+  }
 }
