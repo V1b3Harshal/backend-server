@@ -92,3 +92,35 @@ func TestRewriteChildSegments(t *testing.T) {
 		t.Errorf("rewritten child missing absolute segment URL for 7556_001.woff:\n%s", rewrittenChild)
 	}
 }
+
+func TestRewriteMasterPlaylistAudioDeduplication(t *testing.T) {
+	rawMaster := `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="[1] English",DEFAULT=YES,URI="https://s14.freecdn2.top/files/test/a/0/0.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="[2] English",DEFAULT=YES,URI="https://s14.freecdn2.top/files/test/a/1/1.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="hin",NAME="[3] Hindi",DEFAULT=NO,URI="https://s14.freecdn2.top/files/test/a/2/2.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="aac",RESOLUTION=1920x800,CLOSED-CAPTIONS=NONE
+https://s14.freecdn2.top/files/test/1080p/1080p.m3u8`
+
+	parsed, err := ParseMasterPlaylist([]byte(rawMaster), nil)
+	if err != nil {
+		t.Fatalf("ParseMasterPlaylist failed: %v", err)
+	}
+
+	rewritten := RewriteMasterPlaylist(parsed, "https://backend.example.com", "test", "desktop_pv")
+	rewrittenStr := string(rewritten)
+
+	// Verify only ONE DEFAULT=YES exists for audio tracks
+	countDefaultYes := strings.Count(rewrittenStr, `DEFAULT=YES`)
+	if countDefaultYes != 1 {
+		t.Errorf("expected exactly 1 DEFAULT=YES, got %d:\n%s", countDefaultYes, rewrittenStr)
+	}
+
+	if !strings.Contains(rewrittenStr, `NAME="[1] English",DEFAULT=YES`) {
+		t.Errorf("expected track [1] English to retain DEFAULT=YES:\n%s", rewrittenStr)
+	}
+
+	if !strings.Contains(rewrittenStr, `NAME="[2] English",DEFAULT=NO`) {
+		t.Errorf("expected track [2] English to have DEFAULT=NO:\n%s", rewrittenStr)
+	}
+}

@@ -553,20 +553,65 @@ func (s *Server) HandleHLSSegment(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
-	if err != nil {
-		http.Error(w, "failed building segment request", http.StatusInternalServerError)
-		return
+	client := &http.Client{Timeout: 30 * time.Second}
+
+	primaryReferer := strings.TrimRight(s.mainURL, "/") + "/"
+	if strings.TrimSpace(s.mainURL) == "" {
+		primaryReferer = "https://net52.cc/"
 	}
 
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-	req.Header.Set("Referer", "https://netmirror.app/")
+	refererCandidates := []string{primaryReferer}
+	if !strings.EqualFold(primaryReferer, "https://net52.cc/") {
+		refererCandidates = append(refererCandidates, "https://net52.cc/")
+	}
+	if !strings.EqualFold(primaryReferer, "https://netmirror.app/") {
+		refererCandidates = append(refererCandidates, "https://netmirror.app/")
+	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("upstream segment fetch failed: %v", err), http.StatusBadGateway)
-		return
+	rangeHdr := r.Header.Get("Range")
+
+	var resp *http.Response
+	for _, ref := range refererCandidates {
+		req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+		if err != nil {
+			http.Error(w, "failed building segment request", http.StatusInternalServerError)
+			return
+		}
+
+		if rangeHdr != "" {
+			req.Header.Set("Range", rangeHdr)
+		}
+
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+		req.Header.Set("Referer", ref)
+
+		curResp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+
+		if curResp.StatusCode == http.StatusOK || curResp.StatusCode == http.StatusPartialContent {
+			resp = curResp
+			break
+		}
+
+		// If upstream rejected (e.g. 404 or 403 due to referer restriction), try next candidate
+		curResp.Body.Close()
+	}
+
+	if resp == nil {
+		req, _ := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+		req.Header.Set("Referer", primaryReferer)
+		if rangeHdr != "" {
+			req.Header.Set("Range", rangeHdr)
+		}
+		var err error
+		resp, err = client.Do(req)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("upstream segment fetch failed: %v", err), http.StatusBadGateway)
+			return
+		}
 	}
 	defer resp.Body.Close()
 
@@ -576,6 +621,9 @@ func (s *Server) HandleHLSSegment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "video/mp2t")
 	if cl := resp.Header.Get("Content-Length"); cl != "" {
 		w.Header().Set("Content-Length", cl)
+	}
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		w.Header().Set("Content-Range", cr)
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
 

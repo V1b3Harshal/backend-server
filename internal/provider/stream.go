@@ -420,6 +420,8 @@ func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string, t
 	audioUriRegex := regexp.MustCompile(`URI="([^"]+)"`)
 	subtitlesAttrRegex := regexp.MustCompile(`,?SUBTITLES="[^"]*"`)
 
+	hasDefaultAudio := false
+
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -433,6 +435,13 @@ func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string, t
 
 		// 2. Rewrite upstream audio tracks to backend audio relay
 		if strings.HasPrefix(trimmed, "#EXT-X-MEDIA:TYPE=AUDIO") {
+			if strings.Contains(trimmed, `DEFAULT=YES`) {
+				if !hasDefaultAudio {
+					hasDefaultAudio = true
+				} else {
+					trimmed = strings.Replace(trimmed, `DEFAULT=YES`, `DEFAULT=NO`, 1)
+				}
+			}
 			m := audioUriRegex.FindStringSubmatch(trimmed)
 			if len(m) > 1 {
 				rawAudioURL := m[1]
