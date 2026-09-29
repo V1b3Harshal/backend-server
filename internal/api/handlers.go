@@ -396,6 +396,7 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("failed resolving genuine master: %v", err), http.StatusInternalServerError)
 		return
 	}
+	s.setCache(fmt.Sprintf("master:%s:%s", provKey, id), parsedMaster, 45*time.Minute)
 
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -498,13 +499,22 @@ func (s *Server) HandleHLSAudioPlaylist(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, p.OTT(), id)
-	if err != nil {
-		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed fetching master for audio id=%s: %v", id, err), nil)
-		http.Error(w, fmt.Sprintf("failed resolving genuine master for audio: %v", err), http.StatusInternalServerError)
-		return
+	var parsedMaster *provider.ParsedMaster
+	if cachedM, ok := s.getCache(fmt.Sprintf("master:%s:%s", provKey, id)); ok {
+		if pm, ok := cachedM.(*provider.ParsedMaster); ok {
+			parsedMaster = pm
+		}
 	}
-
+	if parsedMaster == nil {
+		var err error
+		parsedMaster, err = provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, p.OTT(), id)
+		if err != nil {
+			GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed fetching master audio id=%s: %v", id, err), nil)
+			http.Error(w, fmt.Sprintf("failed resolving genuine master audio: %v", err), http.StatusInternalServerError)
+			return
+		}
+		s.setCache(fmt.Sprintf("master:%s:%s", provKey, id), parsedMaster, 45*time.Minute)
+	}
 	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment"
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
 		relayBase = selfBase + "/v1/hls/segment"
