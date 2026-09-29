@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cncverse-service/internal/core"
@@ -182,7 +183,7 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
 
 	// 1. Handle provider-specific catalogs (netflix, prime, hotstar)
@@ -208,6 +209,14 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 				seen := make(map[string]bool)
 				isMovieCat := (mtype == "movie")
 
+				type candidateItem struct {
+					id        string
+					secTitle  string
+					posterURL string
+					title     string
+				}
+				var candidates []candidateItem
+
 				for _, sec := range feed.Sections {
 					secTitle := strings.ToLower(sec.Title)
 					isSeriesSec := strings.Contains(secTitle, "tv") || strings.Contains(secTitle, "series") || strings.Contains(secTitle, "shows") || strings.Contains(secTitle, "specials")
@@ -225,24 +234,100 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 							continue
 						}
 						seen[item.ID] = true
-						metas = append(metas, StremioMeta{
-							ID:          fmt.Sprintf("cnc_%s", item.ID),
-							Type:        mtype,
-							Name:        item.Title,
-							Poster:      item.PosterURL,
-							Description: fmt.Sprintf("%s (%s)", item.Title, sec.Title),
+						candidates = append(candidates, candidateItem{
+							id:        item.ID,
+							secTitle:  sec.Title,
+							posterURL: item.PosterURL,
+							title:     item.Title,
 						})
-						if len(metas) >= 50 {
+						if len(candidates) >= 30 {
 							break
 						}
 					}
-					if len(metas) >= 50 {
+					if len(candidates) >= 30 {
 						break
 					}
 				}
 
+				// Concurrently resolve real item titles & details
+				type resolvedMeta struct {
+					meta  StremioMeta
+					valid bool
+				}
+				resolved := make([]resolvedMeta, len(candidates))
+				var wg sync.WaitGroup
+				sem := make(chan struct{}, 8)
+
+				for i, c := range candidates {
+					wg.Add(1)
+					go func(idx int, cand candidateItem) {
+						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
+
+						cleanTitle := cand.title
+						desc := ""
+						isSeries := false
+
+						cacheKey := fmt.Sprintf("stremio:cand_details:%s", cand.id)
+						if cached, ok := s.getCache(cacheKey); ok {
+							if d, ok := cached.(*core.MediaDetails); ok && d != nil {
+								cleanTitle = d.Title
+								desc = d.Plot
+								isSeries = len(d.Episodes) > 0
+							}
+						} else {
+							detailCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+							d, err := p.GetDetails(detailCtx, cand.id)
+							cancel()
+							if err == nil && d != nil && d.Title != "" && d.Title != cand.id {
+								cleanTitle = d.Title
+								desc = d.Plot
+								isSeries = len(d.Episodes) > 0
+								s.setCache(cacheKey, d, 24*time.Hour)
+							}
+						}
+
+						// Discard series from movie catalog and movies from series catalog
+						if isMovieCat && isSeries {
+							return
+						}
+						if !isMovieCat && !isSeries && desc != "" {
+							return
+						}
+
+						if cleanTitle == "" || cleanTitle == cand.id {
+							cleanTitle = cand.secTitle
+						}
+						if desc == "" {
+							desc = fmt.Sprintf("%s (%s)", cleanTitle, cand.secTitle)
+						}
+
+						resolved[idx] = resolvedMeta{
+							valid: true,
+							meta: StremioMeta{
+								ID:          fmt.Sprintf("cnc_%s", cand.id),
+								Type:        mtype,
+								Name:        cleanTitle,
+								Poster:      cand.posterURL,
+								Description: desc,
+							},
+						}
+					}(i, c)
+				}
+				wg.Wait()
+
+				for _, r := range resolved {
+					if r.valid && r.meta.Name != "" {
+						metas = append(metas, r.meta)
+						if len(metas) >= 25 {
+							break
+						}
+					}
+				}
+
 				resp := StremioCatalogResponse{Metas: metas}
-				s.setCache(cacheKey, resp, 1*time.Hour)
+				s.setCache(cacheKey, resp, 2*time.Hour)
 				jsonResponse(w, http.StatusOK, resp)
 				return
 			}

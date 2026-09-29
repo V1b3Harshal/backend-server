@@ -7,18 +7,24 @@ export const stremioRouter = new Hono<{ Bindings: Bindings }>();
 
 const MANIFEST: StremioManifest = {
   id: 'xyz.hprime.stream',
-  version: '2.0.0',
+  version: '2.1.0',
   name: 'HPrime Stream Hub',
-  description: 'Ultra-fast edge stream resolution with Bunny CDN acceleration and Cinemeta IMDb integration.',
+  description: 'Ultra-fast global streaming with Bunny CDN edge acceleration, Cinemeta IMDb integration, and curated provider catalogs.',
   resources: ['catalog', 'meta', 'stream', 'subtitles'],
   types: ['movie', 'series', 'anime'],
   catalogs: [
-    { type: 'movie', id: 'top', name: 'Popular Movies' },
-    { type: 'series', id: 'top', name: 'Popular Series' },
-    { type: 'movie', id: 'year', name: 'New Movies' },
-    { type: 'series', id: 'year', name: 'New Series' },
-    { type: 'movie', id: 'imdbRating', name: 'Top Rated Movies' },
-    { type: 'series', id: 'imdbRating', name: 'Top Rated Series' },
+    { type: 'movie', id: 'top', name: 'Popular Movies', extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'series', id: 'top', name: 'Popular Series', extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'movie', id: 'netflix', name: 'Netflix Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'netflix', name: 'Netflix Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'prime', name: 'Prime Video Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'prime', name: 'Prime Video Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'hotstar', name: 'Hotstar & Disney Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'hotstar', name: 'Hotstar & Disney Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'year', name: 'New Movies', extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'series', id: 'year', name: 'New Series', extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'movie', id: 'imdbRating', name: 'Top Rated Movies', extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'series', id: 'imdbRating', name: 'Top Rated Series', extraSupported: ['search', 'genre', 'skip'] },
   ],
   idPrefixes: ['tt', 'cnc_'],
   behaviorHints: {
@@ -29,18 +35,32 @@ const MANIFEST: StremioManifest = {
 
 /**
  * GET /manifest.json
- * Root Stremio Addon Protocol manifest
+ * Dynamic Stremio Addon Protocol manifest proxied from backend origin
  */
-stremioRouter.get('/manifest.json', (c) => {
+stremioRouter.get('/manifest.json', async (c) => {
+  const origin = new OriginClient(c.env);
+  try {
+    const res = await origin.fetchOrigin('/manifest.json', { method: 'GET' });
+    if (res.ok) {
+      const liveManifest = await res.json();
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=1800');
+      return c.json(liveManifest);
+    }
+  } catch (err) {
+    console.warn('Failed to fetch manifest from origin, using fallback:', err);
+  }
+
   c.header('Content-Type', 'application/json; charset=utf-8');
   c.header('Access-Control-Allow-Origin', '*');
-  c.header('Cache-Control', 'public, max-age=86400');
+  c.header('Cache-Control', 'public, max-age=1800');
   return c.json(MANIFEST);
 });
 
 /**
  * GET /catalog/:type/:id
- * Stremio catalog listings (Cinemeta standard with IMDb tt... IDs)
+ * Stremio catalog listings (Provider feeds + Cinemeta IMDb)
  */
 stremioRouter.get('/catalog/:type/:id', async (c) => {
   const type = c.req.param('type');
@@ -48,8 +68,8 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
   const id = rawId.replace(/\.json$/, '');
   const origin = new OriginClient(c.env);
 
-  // Check KV cache
-  const cacheKey = `cat:${type}:${id}`;
+  // Check cache
+  const cacheKey = `cat:v3:${type}:${id}`;
   if (c.env.CACHE) {
     try {
       const cached = await c.env.CACHE.get(cacheKey);
@@ -64,12 +84,30 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
     }
   }
 
-  // 1. Fetch from Cinemeta
+  // 1. If provider-specific catalog (netflix, prime, hotstar, etc.), query origin Go service directly
+  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs'];
+  if (providerCatalogs.includes(id)) {
+    const catalog = await origin.getCatalog(type, id);
+    if (catalog && catalog.metas && catalog.metas.length > 0) {
+      if (c.env.CACHE) {
+        c.executionCtx?.waitUntil(
+          c.env.CACHE.put(cacheKey, JSON.stringify(catalog), { expirationTtl: 1800 })
+        );
+      }
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=1800');
+      return c.json(catalog);
+    }
+  }
+
+  // 2. Cinemeta standard catalogs (top, year, imdbRating)
   try {
     let cinemetaCat = id;
     if (id !== 'top' && id !== 'year' && id !== 'imdbRating') {
       cinemetaCat = 'top';
     }
+
     const cinemetaUrl = `https://v3-cinemeta.strem.io/catalog/${type}/${cinemetaCat}.json`;
     const resp = await fetch(cinemetaUrl, {
       headers: {
@@ -95,7 +133,7 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
     console.warn('Cinemeta catalog fetch error:', err);
   }
 
-  // 2. Fallback to Origin scraper service
+  // 3. Fallback to Origin scraper service
   const catalog = await origin.getCatalog(type, id);
   if (c.env.CACHE && catalog.metas && catalog.metas.length > 0) {
     c.executionCtx?.waitUntil(
@@ -111,12 +149,13 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
 
 /**
  * GET /meta/:type/:id
- * Stremio metadata endpoint (Official Cinemeta resolver with IMDb tt... IDs)
+ * Stremio metadata endpoint (Cinemeta resolver with IMDb tt... IDs, fallback to Origin)
  */
 stremioRouter.get('/meta/:type/:id', async (c) => {
   const type = c.req.param('type');
   const rawId = c.req.param('id');
   const id = rawId.replace(/\.json$/, '');
+  const origin = new OriginClient(c.env);
 
   const cacheKey = `meta:${type}:${id}`;
   if (c.env.CACHE) {
@@ -159,12 +198,30 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
     }
   }
 
-  // Basic fallback metadata generator for Stremio clients
+  // Non-IMDb (e.g. cnc_...) or Cinemeta fallback: fetch from origin Go server
+  try {
+    const res = await origin.fetchOrigin(`/meta/${type}/${id}.json`, { method: 'GET' });
+    if (res.ok) {
+      const bodyText = await res.text();
+      if (c.env.CACHE) {
+        c.executionCtx?.waitUntil(
+          c.env.CACHE.put(cacheKey, bodyText, { expirationTtl: 21600 })
+        );
+      }
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=21600');
+      return c.newResponse(bodyText, 200);
+    }
+  } catch (err) {
+    console.warn('Origin meta fetch error:', err);
+  }
+
   return c.json({
     meta: {
       id,
       type,
-      name: id.startsWith('tt') ? `Title (${id})` : id,
+      name: id,
       poster: `https://images.metahub.space/poster/medium/${id}/img`,
       background: `https://images.metahub.space/background/medium/${id}/img`,
     },
