@@ -433,9 +433,9 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment.ts?url="
+	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment"
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
-		relayBase = selfBase + "/v1/hls/segment.ts?url="
+		relayBase = selfBase + "/v1/hls/segment"
 	}
 
 	childBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, targetVariant, relayBase)
@@ -505,9 +505,9 @@ func (s *Server) HandleHLSAudioPlaylist(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment.ts?url="
+	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment"
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
-		relayBase = selfBase + "/v1/hls/segment.ts?url="
+		relayBase = selfBase + "/v1/hls/segment"
 	}
 
 	audioBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, rawAudioURL, relayBase)
@@ -583,6 +583,7 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/feed", s.HandleFeed)
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
 	mux.HandleFunc("/v1/hls/audio.m3u8", s.HandleHLSAudioPlaylist)
+	mux.HandleFunc("/v1/hls/segment/", s.HandleHLSSegment)
 	mux.HandleFunc("/v1/hls/segment", s.HandleHLSSegment)
 	mux.HandleFunc("/v1/hls/segment.ts", s.HandleHLSSegment)
 	mux.HandleFunc("/v1/subtitles", s.HandleOnlineSubtitles)

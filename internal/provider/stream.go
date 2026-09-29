@@ -474,6 +474,34 @@ func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string, t
 
 // FetchAndRewriteChildPlaylist fetches the variant child playlist upstream using the pinned proxy
 // and rewrites every relative .woff segment to an absolute CDN URL.
+// FormatSegmentRelayURL formats a unique per-segment relay URL with .ts extension in the path,
+// ensuring CDNs like Bunny CDN cache every segment in its own distinct path cache key.
+func FormatSegmentRelayURL(relayBase, segURL string) string {
+	if relayBase == "" {
+		return segURL
+	}
+	u, err := url.Parse(segURL)
+	if err != nil {
+		if strings.Contains(relayBase, "?") {
+			return relayBase + url.QueryEscape(segURL)
+		}
+		return fmt.Sprintf("%s?url=%s", strings.TrimSuffix(relayBase, "/"), url.QueryEscape(segURL))
+	}
+
+	cleanPath := strings.TrimPrefix(u.Path, "/")
+	if strings.HasSuffix(cleanPath, ".jpg") || strings.HasSuffix(cleanPath, ".js") {
+		cleanPath = cleanPath[:strings.LastIndex(cleanPath, ".")] + ".ts"
+	} else if !strings.HasSuffix(cleanPath, ".ts") {
+		cleanPath += ".ts"
+	}
+
+	base := strings.TrimSuffix(relayBase, "/")
+	if strings.Contains(base, "?") {
+		base = base[:strings.Index(base, "?")]
+	}
+	return fmt.Sprintf("%s/%s?url=%s", base, cleanPath, url.QueryEscape(segURL))
+}
+
 func FetchAndRewriteChildPlaylist(
 	ctx context.Context,
 	ps *client.PinnedSession,
@@ -534,7 +562,7 @@ func FetchAndRewriteChildPlaylist(
 				segURL = cdnBaseDir + trimmed
 			}
 			if segmentRelayBase != "" {
-				out = append(out, segmentRelayBase+url.QueryEscape(segURL))
+				out = append(out, FormatSegmentRelayURL(segmentRelayBase, segURL))
 			} else {
 				out = append(out, segURL)
 			}

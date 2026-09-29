@@ -121,6 +121,7 @@ const handleSegmentProxy = async (c: any) => {
   }
 };
 
+app.get('/v1/hls/segment/*', handleSegmentProxy);
 app.get('/v1/hls/segment', handleSegmentProxy);
 app.get('/v1/hls/segment.ts', handleSegmentProxy);
 
