@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"cncverse-service/internal/core"
 	"cncverse-service/internal/provider"
 )
 
@@ -71,9 +72,9 @@ type StremioSubtitlesResponse struct {
 func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 	manifest := StremioManifest{
 		ID:          "xyz.hprime.stream",
-		Version:     "2.0.0",
+		Version:     "2.1.0",
 		Name:        "HPrime Stream Hub",
-		Description: "Ultra-fast global streaming with Bunny CDN edge acceleration and Cinemeta IMDb integration.",
+		Description: "Ultra-fast global streaming with Bunny CDN edge acceleration, Cinemeta IMDb integration, and curated provider catalogs.",
 		Resources:   []string{"catalog", "meta", "stream", "subtitles"},
 		Types:       []string{"movie", "series"},
 		Catalogs: []StremioCatalog{
@@ -88,6 +89,42 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				ID:             "top",
 				Name:           "Popular Series",
 				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "netflix",
+				Name:           "Netflix Movies",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "netflix",
+				Name:           "Netflix Series",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "prime",
+				Name:           "Prime Video Movies",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "prime",
+				Name:           "Prime Video Series",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "hotstar",
+				Name:           "Hotstar & Disney Movies",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "hotstar",
+				Name:           "Hotstar & Disney Series",
+				ExtraSupported: []string{"search", "skip"},
 			},
 			{
 				Type:           "movie",
@@ -145,7 +182,74 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Map catalogID to Cinemeta standard catalogs
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	// 1. Handle provider-specific catalogs (netflix, prime, hotstar)
+	provKey := ""
+	switch catalogID {
+	case "netflix", "nf":
+		provKey = "nf"
+	case "prime", "pv":
+		provKey = "pv"
+	case "hotstar", "hs":
+		provKey = "hs"
+	}
+
+	if provKey != "" {
+		p := s.providers[provKey]
+		if p == nil {
+			p = s.providers["nf"]
+		}
+		if p != nil {
+			feed, err := p.GetFeed(ctx)
+			if err == nil && feed != nil {
+				var metas []StremioMeta
+				seen := make(map[string]bool)
+				isMovieCat := (mtype == "movie")
+
+				for _, sec := range feed.Sections {
+					secTitle := strings.ToLower(sec.Title)
+					isSeriesSec := strings.Contains(secTitle, "tv") || strings.Contains(secTitle, "series") || strings.Contains(secTitle, "shows") || strings.Contains(secTitle, "specials")
+					isMovieSec := strings.Contains(secTitle, "movie") || strings.Contains(secTitle, "film")
+
+					if isMovieCat && isSeriesSec && !isMovieSec {
+						continue
+					}
+					if !isMovieCat && isMovieSec && !isSeriesSec {
+						continue
+					}
+
+					for _, item := range sec.Items {
+						if seen[item.ID] {
+							continue
+						}
+						seen[item.ID] = true
+						metas = append(metas, StremioMeta{
+							ID:          fmt.Sprintf("cnc_%s", item.ID),
+							Type:        mtype,
+							Name:        item.Title,
+							Poster:      item.PosterURL,
+							Description: fmt.Sprintf("%s (%s)", item.Title, sec.Title),
+						})
+						if len(metas) >= 50 {
+							break
+						}
+					}
+					if len(metas) >= 50 {
+						break
+					}
+				}
+
+				resp := StremioCatalogResponse{Metas: metas}
+				s.setCache(cacheKey, resp, 1*time.Hour)
+				jsonResponse(w, http.StatusOK, resp)
+				return
+			}
+		}
+	}
+
+	// 2. Standard Cinemeta catalogs (top, year, imdbRating)
 	cinemetaCatID := "top"
 	if catalogID == "year" || catalogID == "imdbRating" || catalogID == "top" {
 		cinemetaCatID = catalogID
@@ -157,9 +261,6 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	} else {
 		cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/%s.json", mtype, cinemetaCatID)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", cinemetaURL, nil)
 	if err == nil {
@@ -177,7 +278,7 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Fallback to provider feed if Cinemeta is unreachable
+	// 3. Fallback to provider feed if Cinemeta unreachable
 	p := s.providers["nf"]
 	if p == nil {
 		jsonResponse(w, http.StatusOK, StremioCatalogResponse{Metas: []StremioMeta{}})
@@ -190,19 +291,24 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var metas []StremioMeta
+	seen := make(map[string]bool)
 	for _, sec := range feed.Sections {
 		for _, item := range sec.Items {
+			if seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
 			metas = append(metas, StremioMeta{
 				ID:     fmt.Sprintf("cnc_%s", item.ID),
 				Type:   mtype,
 				Name:   item.Title,
 				Poster: item.PosterURL,
 			})
-			if len(metas) >= 30 {
+			if len(metas) >= 40 {
 				break
 			}
 		}
-		if len(metas) >= 30 {
+		if len(metas) >= 40 {
 			break
 		}
 	}
@@ -237,6 +343,7 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
+	// If IMDb ID, fetch rich meta from Cinemeta
 	if strings.HasPrefix(id, "tt") {
 		cinemetaURL := fmt.Sprintf("https://v3-cinemeta.strem.io/meta/%s/%s.json", mtype, id)
 		req, err := http.NewRequestWithContext(ctx, "GET", cinemetaURL, nil)
@@ -255,6 +362,56 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 					_, _ = w.Write(body)
 					return
 				}
+			}
+		}
+	} else {
+		// Numeric or CNC ID: query provider details to get real title, plot, episodes
+		cleanID := strings.TrimPrefix(id, "cnc_")
+		var details *core.MediaDetails
+		for _, provName := range []string{"nf", "pv", "hs"} {
+			if prov := s.providers[provName]; prov != nil {
+				d, err := prov.GetDetails(ctx, cleanID)
+				if err == nil && d != nil && d.Title != "" && d.Title != cleanID {
+					details = d
+					break
+				}
+			}
+		}
+
+		if details != nil {
+			metaObj := map[string]any{
+				"id":          id,
+				"type":        mtype,
+				"name":        details.Title,
+				"poster":      fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID),
+				"background":  fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID),
+				"description": details.Plot,
+				"releaseInfo": details.Year,
+			}
+			if details.Genre != "" {
+				metaObj["genres"] = strings.Split(details.Genre, ",")
+			}
+			if len(details.Episodes) > 0 {
+				var videos []map[string]any
+				for _, ep := range details.Episodes {
+					videos = append(videos, map[string]any{
+						"id":      fmt.Sprintf("%s:%d:%d", cleanID, ep.Season, ep.Episode),
+						"title":   ep.Title,
+						"season":  ep.Season,
+						"episode": ep.Episode,
+					})
+				}
+				metaObj["videos"] = videos
+			}
+
+			respBytes, err := json.Marshal(map[string]any{"meta": metaObj})
+			if err == nil {
+				s.setCache(cacheKey, respBytes, 6*time.Hour)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(respBytes)
+				return
 			}
 		}
 	}
