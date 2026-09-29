@@ -78,7 +78,7 @@ app.get('/api/v1/policy', async (c) => {
 });
 
 // 8. High-Performance Segment Proxy with Bunny CDN Edge Caching
-app.get('/v1/hls/segment', async (c) => {
+const handleSegmentProxy = async (c: any) => {
   const targetUrl = c.req.query('url');
   if (!targetUrl) {
     return c.text('missing url query parameter', 400);
@@ -95,10 +95,8 @@ app.get('/v1/hls/segment', async (c) => {
       'Referer': 'https://netmirror.app/',
     };
 
-    const range = c.req.header('range');
-    if (range) {
-      headers['Range'] = range;
-    }
+    // Do NOT forward Range headers for HLS segments: each segment is an atomic 5s chunk.
+    // Fetching the whole chunk guarantees CDNs never cache a 206 partial slice as a 200 response.
 
     const resp = await fetch(targetUrl, {
       method: 'GET',
@@ -110,9 +108,8 @@ app.get('/v1/hls/segment', async (c) => {
     respHeaders.set('Access-Control-Allow-Headers', '*');
     respHeaders.set('Cache-Control', 'public, max-age=604800, immutable');
     respHeaders.set('Accept-Ranges', 'bytes');
-    if (!respHeaders.get('Content-Type')) {
-      respHeaders.set('Content-Type', 'video/mp2t');
-    }
+    // NetMirror disguises MPEG-TS packets as .jpg or .js; always force video/mp2t for player extractors
+    respHeaders.set('Content-Type', 'video/mp2t');
 
     return new Response(resp.body, {
       status: resp.status,
@@ -122,7 +119,10 @@ app.get('/v1/hls/segment', async (c) => {
     console.error('Segment proxy error:', err);
     return c.text(`Segment proxy error: ${err?.message || err}`, 502);
   }
-});
+};
+
+app.get('/v1/hls/segment', handleSegmentProxy);
+app.get('/v1/hls/segment.ts', handleSegmentProxy);
 
 // 9. Relay / Fallback Proxy to Go Backend (Feeds, HLS playlists, Subtitles)
 app.all('/v1/*', async (c) => {

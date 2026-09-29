@@ -433,9 +433,9 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment?url="
+	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment.ts?url="
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
-		relayBase = selfBase + "/v1/hls/segment?url="
+		relayBase = selfBase + "/v1/hls/segment.ts?url="
 	}
 
 	childBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, targetVariant, relayBase)
@@ -505,9 +505,9 @@ func (s *Server) HandleHLSAudioPlaylist(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment?url="
+	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment.ts?url="
 	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
-		relayBase = selfBase + "/v1/hls/segment?url="
+		relayBase = selfBase + "/v1/hls/segment.ts?url="
 	}
 
 	audioBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, rawAudioURL, relayBase)
@@ -551,9 +551,6 @@ func (s *Server) HandleHLSSegment(w http.ResponseWriter, r *http.Request) {
 
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
 	req.Header.Set("Referer", "https://netmirror.app/")
-	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
-		req.Header.Set("Range", rangeHeader)
-	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -566,14 +563,7 @@ func (s *Server) HandleHLSSegment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	} else {
-		w.Header().Set("Content-Type", "video/mp2t")
-	}
-	if cr := resp.Header.Get("Content-Range"); cr != "" {
-		w.Header().Set("Content-Range", cr)
-	}
+	w.Header().Set("Content-Type", "video/mp2t")
 	if cl := resp.Header.Get("Content-Length"); cl != "" {
 		w.Header().Set("Content-Length", cl)
 	}
@@ -594,6 +584,7 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
 	mux.HandleFunc("/v1/hls/audio.m3u8", s.HandleHLSAudioPlaylist)
 	mux.HandleFunc("/v1/hls/segment", s.HandleHLSSegment)
+	mux.HandleFunc("/v1/hls/segment.ts", s.HandleHLSSegment)
 	mux.HandleFunc("/v1/subtitles", s.HandleOnlineSubtitles)
 	// Stremio Addon Protocol v3 Endpoints
 	mux.HandleFunc("/manifest.json", s.HandleStremioManifest)
