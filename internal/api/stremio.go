@@ -360,6 +360,20 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		} else {
+			// Movie: verify which provider actually hosts this movie ID
+			for _, provKey := range []string{defaultProv, "desktop_hs", "desktop_dp", "desktop_pv", "desktop_nf"} {
+				prov := s.providers[provKey]
+				if prov == nil {
+					continue
+				}
+				details, err := prov.GetDetails(ctx, cleanID)
+				if err == nil && details != nil && details.Title != "" && details.Title != cleanID {
+					defaultProv = provKey
+					targetTitle = details.Title
+					break
+				}
+			}
 		}
 
 		streams = s.buildStremioStreamsForID(ctx, selfBase, targetID, targetTitle, defaultProv)
