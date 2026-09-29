@@ -361,6 +361,7 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 
 	quality := strings.TrimSpace(r.URL.Query().Get("q"))
+	isChild := r.URL.Query().Get("child") == "1" || r.URL.Query().Get("child") == "true"
 
 	// Self base URL for rewriting variant URLs in the master
 	scheme := "https"
@@ -374,7 +375,7 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	selfBase := fmt.Sprintf("%s://%s", scheme, host)
 
 	// Cache key for master / child
-	cacheKey := fmt.Sprintf("hls:%s:%s:q=%s:%s", provKey, id, quality, host)
+	cacheKey := fmt.Sprintf("hls:%s:%s:q=%s:child=%t:%s", provKey, id, quality, isChild, host)
 	if cached, ok := s.getCache(cacheKey); ok {
 		if body, ok := cached.([]byte); ok {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -399,8 +400,6 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-
-	isChild := r.URL.Query().Get("child") == "1" || r.URL.Query().Get("child") == "true"
 
 	if !isChild {
 		// Serve rewritten master playlist with full audio tracks and quality variants
