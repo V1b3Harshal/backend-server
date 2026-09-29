@@ -400,16 +400,18 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 
-	if quality == "" {
-		// Serve rewritten master playlist
-		// In production, variant stream URLs route through the Cloudflare Worker gateway (backend.hprime.xyz).
-		// (or through selfBase if running locally in test/dev mode).
+	isChild := r.URL.Query().Get("child") == "1" || r.URL.Query().Get("child") == "true"
+
+	if !isChild {
+		// Serve rewritten master playlist with full audio tracks and quality variants
+		// In production, variant stream URLs route through Cloudflare Worker gateway (backend.hprime.xyz).
+		// (or through selfBase when running locally in test/dev mode).
 		variantBase := "https://backend.hprime.xyz"
 		if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
 			variantBase = selfBase
 		}
 
-		rewritten := provider.RewriteMasterPlaylist(parsedMaster, variantBase, id, provKey)
+		rewritten := provider.RewriteMasterPlaylist(parsedMaster, variantBase, id, provKey, quality)
 		s.setCache(cacheKey, rewritten, 45*time.Minute)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(rewritten)
@@ -447,6 +449,81 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	s.setCache(cacheKey, childBytes, 45*time.Minute)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(childBytes)
+}
+
+// HandleHLSAudioPlaylist handles GET /v1/hls/audio.m3u8?id={id}&provider={prov}&url={upstream_audio_url}
+func (s *Server) HandleHLSAudioPlaylist(w http.ResponseWriter, r *http.Request) {
+	rawAudioURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if rawAudioURL == "" {
+		http.Error(w, "missing 'url' parameter", http.StatusBadRequest)
+		return
+	}
+
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	provKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if provKey == "" {
+		provKey = "desktop_nf"
+	}
+
+	scheme := "https"
+	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
+		scheme = "http"
+	}
+	host := r.Host
+	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+		host = xfh
+	}
+	selfBase := fmt.Sprintf("%s://%s", scheme, host)
+
+	cacheKey := fmt.Sprintf("hls:audio:%s:%s", provKey, rawAudioURL)
+	if cached, ok := s.getCache(cacheKey); ok {
+		if body, ok := cached.([]byte); ok {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
+	}
+
+	p, ok := s.providers[provKey]
+	if !ok {
+		p = s.providers["desktop_nf"]
+	}
+	if p == nil {
+		http.Error(w, "provider unavailable", http.StatusNotFound)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, p.OTT(), id)
+	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed fetching master for audio id=%s: %v", id, err), nil)
+		http.Error(w, fmt.Sprintf("failed resolving genuine master for audio: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment?url="
+	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
+		relayBase = selfBase + "/v1/hls/segment?url="
+	}
+
+	audioBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, rawAudioURL, relayBase)
+	if err != nil {
+		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed child audio playlist url=%s: %v", rawAudioURL, err), nil)
+		http.Error(w, fmt.Sprintf("failed rewriting child audio playlist: %v", err), http.StatusBadGateway)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	s.setCache(cacheKey, audioBytes, 45*time.Minute)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(audioBytes)
 }
 
 // HandleHLSSegment proxies video segments (.jpg/.ts) from upstream CDNs with caching.
@@ -516,6 +593,7 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
 	mux.HandleFunc("/v1/feed", s.HandleFeed)
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
+	mux.HandleFunc("/v1/hls/audio.m3u8", s.HandleHLSAudioPlaylist)
 	mux.HandleFunc("/v1/hls/segment", s.HandleHLSSegment)
 	mux.HandleFunc("/v1/subtitles", s.HandleOnlineSubtitles)
 	// Stremio Addon Protocol v3 Endpoints

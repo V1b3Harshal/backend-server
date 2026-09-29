@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -391,16 +392,56 @@ func ParseMasterPlaylist(body []byte, ps *client.PinnedSession) (*ParsedMaster, 
 	}, nil
 }
 
-// RewriteMasterPlaylist rewrites variant stream URIs to point back at the backend relay.
-func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string) []byte {
+// RewriteMasterPlaylist rewrites variant stream URIs and audio tracks to point back to the backend relay,
+// filters to targetQuality if provided, and strips broken subtitle tracks that cause player 404 crashes.
+func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string, targetQuality ...string) []byte {
 	clean := strings.ReplaceAll(string(master.RawBody), "\r", "")
 	lines := strings.Split(clean, "\n")
 	var out []string
+	var pendingStreamInf string
+
+	tQuality := ""
+	if len(targetQuality) > 0 {
+		tQuality = strings.TrimSpace(targetQuality[0])
+	}
+
+	audioUriRegex := regexp.MustCompile(`URI="([^"]+)"`)
+	subtitlesAttrRegex := regexp.MustCompile(`,?SUBTITLES="[^"]*"`)
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+
+		// 1. Strip upstream subtitle tracks (which frequently 404 on upstream CDN)
+		if strings.HasPrefix(trimmed, "#EXT-X-MEDIA:TYPE=SUBTITLES") {
+			continue
+		}
+
+		// 2. Rewrite upstream audio tracks to backend audio relay
+		if strings.HasPrefix(trimmed, "#EXT-X-MEDIA:TYPE=AUDIO") {
+			m := audioUriRegex.FindStringSubmatch(trimmed)
+			if len(m) > 1 {
+				rawAudioURL := m[1]
+				audioRelayURL := fmt.Sprintf("%s/v1/hls/audio.m3u8?id=%s&provider=%s&url=%s",
+					selfBase, url.QueryEscape(id), url.QueryEscape(provKey), url.QueryEscape(rawAudioURL))
+				trimmed = strings.Replace(trimmed, fmt.Sprintf(`URI="%s"`, rawAudioURL), fmt.Sprintf(`URI="%s"`, audioRelayURL), 1)
+			}
+			out = append(out, trimmed)
+			continue
+		}
+
+		// 3. Clean STREAM-INF lines: strip SUBTITLES="subs" reference
+		if strings.HasPrefix(trimmed, "#EXT-X-STREAM-INF:") {
+			cleaned := subtitlesAttrRegex.ReplaceAllString(trimmed, "")
+			pendingStreamInf = cleaned
+			continue
+		}
+
+		// 4. Video variant URL lines
 		if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
-			// Find matching variant
+			// Find matching variant quality
 			quality := "1080p"
 			for _, v := range master.Variants {
 				if v.URL == trimmed {
@@ -408,12 +449,24 @@ func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string) [
 					break
 				}
 			}
-			rewritten := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s",
+			// If targetQuality is specified and does not match, skip this variant
+			if tQuality != "" && !strings.EqualFold(quality, tQuality) {
+				pendingStreamInf = ""
+				continue
+			}
+
+			if pendingStreamInf != "" {
+				out = append(out, pendingStreamInf)
+				pendingStreamInf = ""
+			}
+
+			rewritten := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s&child=1",
 				selfBase, url.QueryEscape(id), url.QueryEscape(provKey), url.QueryEscape(quality))
 			out = append(out, rewritten)
-		} else {
-			out = append(out, line)
+			continue
 		}
+
+		out = append(out, line)
 	}
 
 	return []byte(strings.Join(out, "\n"))
