@@ -188,6 +188,7 @@ func doResolveHop(
 	if err := json.Unmarshal(body, &playerResp); err != nil {
 		return nil, fmt.Errorf("player.php non-JSON response (status %d): %s", resp.StatusCode, string(body))
 	}
+	log.Printf("[DEBUG] playerResp for id=%s ott=%s: %+v (raw: %s)", id, ott, playerResp, string(body))
 
 	// Placeholder gate checks on player.php
 	if playerResp.Status != "ok" {
@@ -228,6 +229,7 @@ func doResolveHop(
 	}
 
 	mBodyStr := string(mBody)
+	log.Printf("[DEBUG] Raw master body (len %d) for id=%s ott=%s:\n%s", len(mBody), id, ott, mBodyStr)
 
 	// Placeholder gate checks on master playlist
 	if mResp.StatusCode != http.StatusOK {
@@ -405,6 +407,16 @@ func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string, t
 		tQuality = strings.TrimSpace(targetQuality[0])
 	}
 
+	hasTargetQuality := false
+	if tQuality != "" {
+		for _, v := range master.Variants {
+			if strings.EqualFold(v.Quality, tQuality) {
+				hasTargetQuality = true
+				break
+			}
+		}
+	}
+
 	audioUriRegex := regexp.MustCompile(`URI="([^"]+)"`)
 	subtitlesAttrRegex := regexp.MustCompile(`,?SUBTITLES="[^"]*"`)
 
@@ -449,8 +461,9 @@ func RewriteMasterPlaylist(master *ParsedMaster, selfBase, id, provKey string, t
 					break
 				}
 			}
-			// If targetQuality is specified and does not match, skip this variant
-			if tQuality != "" && !strings.EqualFold(quality, tQuality) {
+			// If targetQuality is specified and exists, keep only matching variant.
+			// If targetQuality does not exist in master, retain the variants so playlist never has 0 streams.
+			if hasTargetQuality && !strings.EqualFold(quality, tQuality) {
 				pendingStreamInf = ""
 				continue
 			}
@@ -516,7 +529,22 @@ func FetchAndRewriteChildPlaylist(
 	req.Header.Set("User-Agent", core.UA_NewTV)
 	req.Header.Set("Cookie", "hd=on")
 
-	resp, err := ps.Do(req)
+	directClient := &http.Client{Timeout: 10 * time.Second}
+	resp, err := directClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if ps != nil {
+			req2, err2 := http.NewRequestWithContext(ctx, "GET", variantURL, nil)
+			if err2 == nil {
+				req2.Header.Set("Referer", "https://net52.cc/")
+				req2.Header.Set("User-Agent", core.UA_NewTV)
+				req2.Header.Set("Cookie", "hd=on")
+				resp, err = ps.Do(req2)
+			}
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("child playlist request failed: %w", err)
 	}

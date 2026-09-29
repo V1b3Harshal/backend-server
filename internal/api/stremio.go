@@ -300,9 +300,20 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 
 	var streams []StremioStream
 
-	// Case 1: Direct CNC ID (e.g. cnc_82023350 or 82023350 or 0IH8...)
-	if strings.HasPrefix(rawID, "cnc_") || (!strings.HasPrefix(rawID, "tt") && !strings.Contains(rawID, ":")) {
+	// Case 1: Direct CNC ID (e.g. cnc_82023350, 82023350, 0IH8..., or cnc_0RZB1U1IL8TB1J9Z2UN3UF7H2C:1:1)
+	if !strings.HasPrefix(rawID, "tt") {
 		cleanID := strings.TrimPrefix(rawID, "cnc_")
+		season := 0
+		episode := 0
+		if strings.Contains(cleanID, ":") {
+			parts := strings.Split(cleanID, ":")
+			cleanID = parts[0]
+			if len(parts) >= 3 {
+				season, _ = strconv.Atoi(parts[1])
+				episode, _ = strconv.Atoi(parts[2])
+			}
+		}
+
 		defaultProv := "desktop_nf"
 		if strings.HasPrefix(cleanID, "pv_") {
 			cleanID = strings.TrimPrefix(cleanID, "pv_")
@@ -315,8 +326,8 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			defaultProv = "desktop_dp"
 		} else {
 			isNumeric := true
-			for _, c := range cleanID {
-				if c < '0' || c > '9' {
+			for _, ch := range cleanID {
+				if ch < '0' || ch > '9' {
 					isNumeric = false
 					break
 				}
@@ -326,7 +337,32 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		streams = s.buildStremioStreamsForID(ctx, selfBase, cleanID, "Stream", defaultProv)
+		targetID := cleanID
+		targetTitle := "Stream"
+		if season > 0 && episode > 0 {
+			for _, provKey := range []string{defaultProv, "desktop_pv", "desktop_nf", "desktop_hs", "desktop_dp"} {
+				prov := s.providers[provKey]
+				if prov == nil {
+					continue
+				}
+				details, err := prov.GetDetails(ctx, cleanID)
+				if err == nil && details != nil && len(details.Episodes) > 0 {
+					for _, ep := range details.Episodes {
+						if ep.Season == season && ep.Episode == episode {
+							targetID = ep.ID
+							defaultProv = provKey
+							targetTitle = fmt.Sprintf("%s S%dE%d", details.Title, season, episode)
+							break
+						}
+					}
+					if targetID != cleanID {
+						break
+					}
+				}
+			}
+		}
+
+		streams = s.buildStremioStreamsForID(ctx, selfBase, targetID, targetTitle, defaultProv)
 		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
 		return
 	}
@@ -356,8 +392,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Search upstream for matching title
-		targetID := ""
+		// Search upstream for matching title across providers
 		for _, provKey := range []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"} {
 			prov := s.providers[provKey]
 			if prov == nil {
@@ -369,30 +404,47 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if mtype == "movie" {
-				targetID = items[0].ID
-				streams = append(streams, s.buildStremioStreamsForID(ctx, selfBase, targetID, titleName, provKey)...)
-				break
-			} else {
-				// Series: fetch details to get exact episode ID
-				details, err := prov.GetDetails(ctx, items[0].ID)
-				if err == nil && details != nil {
-					for _, ep := range details.Episodes {
-						if ep.Season == season && ep.Episode == episode {
-							targetID = ep.ID
-							epTitle := fmt.Sprintf("%s - S%dE%d", titleName, season, episode)
-							streams = append(streams, s.buildStremioStreamsForID(ctx, selfBase, targetID, epTitle, provKey)...)
-							break
-						}
-					}
-					if len(streams) > 0 {
+				for _, item := range items {
+					strms := s.buildStremioStreamsForID(ctx, selfBase, item.ID, item.Title, provKey)
+					if len(strms) > 0 {
+						streams = append(streams, strms...)
 						break
 					}
 				}
+				if len(streams) > 0 {
+					break
+				}
+			} else {
+				// Series: check search result items for the requested season/episode
+				found := false
+				for _, item := range items {
+					details, err := prov.GetDetails(ctx, item.ID)
+					if err != nil || details == nil {
+						continue
+					}
+					for _, ep := range details.Episodes {
+						if ep.Season == season && ep.Episode == episode {
+							epTitle := fmt.Sprintf("%s - S%dE%d", titleName, season, episode)
+							strms := s.buildStremioStreamsForID(ctx, selfBase, ep.ID, epTitle, provKey)
+							if len(strms) > 0 {
+								streams = append(streams, strms...)
+								found = true
+								break
+							}
+						}
+					}
+					if found {
+						break
+					}
+				}
+				if found {
+					break
+				}
 			}
 		}
+		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
+		return
 	}
-
-	jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
 }
 
 // buildStremioStreamsForID constructs stream entries pointing to backend HLS relay
@@ -530,6 +582,42 @@ func (s *Server) HandleStremioSubtitles(w http.ResponseWriter, r *http.Request) 
 					}
 				}
 			}
+		}
+	} else if strings.Contains(cleanID, ":") {
+		cParts := strings.Split(cleanID, ":")
+		seriesID := cParts[0]
+		season := 1
+		episode := 1
+		if len(cParts) >= 3 {
+			if s, err := strconv.Atoi(cParts[1]); err == nil {
+				season = s
+			}
+			if e, err := strconv.Atoi(cParts[2]); err == nil {
+				episode = e
+			}
+		}
+		cleanID = seriesID
+		for _, provKey := range []string{"desktop_pv", "desktop_nf", "desktop_hs", "desktop_dp"} {
+			prov := s.providers[provKey]
+			if prov == nil {
+				continue
+			}
+			details, err := prov.GetDetails(ctx, seriesID)
+			if err == nil && details != nil {
+				for _, ep := range details.Episodes {
+					if ep.Season == season && ep.Episode == episode {
+						cleanID = ep.ID
+						break
+					}
+				}
+			}
+			if cleanID != seriesID {
+				break
+			}
+		}
+	} else {
+		if idx := strings.Index(cleanID, ":"); idx != -1 {
+			cleanID = cleanID[:idx]
 		}
 	}
 
