@@ -12,7 +12,8 @@ ENVIRONMENT = "production"
 API_VERSION = "v1"
 TURNSTILE_SECRET_KEY = "0x4AAAAAAE_fPd6d6pcfWMSOTkMyhe8q_L0"
 TURNSTILE_SITE_KEY = "0x4AAAAAAE_fPVAw-rCvB9A8"
-CNCVERSE_BASE_URL = "https://hrsl1.onrender.com"
+CNCVERSE_BASE_URL = "https://backend-server-b3uo.onrender.com"
+RENDER_BACKEND_URL = "https://backend-server-b3uo.onrender.com"
 DEVICE_REGISTRATION_POLICY = "open"
 
 [[d1_databases]]

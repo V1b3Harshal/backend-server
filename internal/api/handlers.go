@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -400,7 +401,16 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 
 	if quality == "" {
 		// Serve rewritten master playlist
-		rewritten := provider.RewriteMasterPlaylist(parsedMaster, selfBase, id, provKey)
+		// In production, variant stream URLs must always route through the Bunny CDN relay
+		// (or through selfBase if running locally in test/dev mode).
+		variantBase := "https://uncanny-stream.b-cdn.net"
+		if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
+			variantBase = selfBase
+		} else if os.Getenv("BUNNY_CDN_HOST") != "" {
+			variantBase = "https://" + strings.TrimPrefix(os.Getenv("BUNNY_CDN_HOST"), "https://")
+		}
+
+		rewritten := provider.RewriteMasterPlaylist(parsedMaster, variantBase, id, provKey)
 		s.setCache(cacheKey, rewritten, 45*time.Minute)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(rewritten)
@@ -540,8 +550,19 @@ func (s *Server) SetupRoutes() http.Handler {
 			return
 		}
 
-		// Enforce X-Origin-Secret verification if configured (bypass /health and /ping)
-		if s.originSecret != "" && r.URL.Path != "/health" && r.URL.Path != "/ping" {
+		// Enforce X-Origin-Secret verification if configured on private/admin endpoints.
+		// Public media streaming, Stremio catalog/stream routes, and health checks are always allowed.
+		isPublic := r.URL.Path == "/health" || r.URL.Path == "/ping" ||
+			strings.HasPrefix(r.URL.Path, "/v1/hls/") ||
+			strings.HasPrefix(r.URL.Path, "/stream/") ||
+			strings.HasPrefix(r.URL.Path, "/manifest") ||
+			strings.HasPrefix(r.URL.Path, "/catalog/") ||
+			strings.HasPrefix(r.URL.Path, "/meta/") ||
+			strings.HasPrefix(r.URL.Path, "/v1/feed") ||
+			strings.HasPrefix(r.URL.Path, "/v1/search") ||
+			strings.HasPrefix(r.URL.Path, "/v1/info")
+
+		if s.originSecret != "" && !isPublic {
 			reqSecret := r.Header.Get("X-Origin-Secret")
 			if reqSecret == "" || reqSecret != s.originSecret {
 				http.Error(w, "Forbidden: Direct origin access blocked. Requests must originate from Edge Worker Gateway.", http.StatusForbidden)
