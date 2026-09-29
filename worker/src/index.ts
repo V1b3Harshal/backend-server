@@ -77,7 +77,54 @@ app.get('/api/v1/policy', async (c) => {
   });
 });
 
-// 8. Relay / Fallback Proxy to Go Backend (Feeds, HLS playlists, Subtitles)
+// 8. High-Performance Segment Proxy with Bunny CDN Edge Caching
+app.get('/v1/hls/segment', async (c) => {
+  const targetUrl = c.req.query('url');
+  if (!targetUrl) {
+    return c.text('missing url query parameter', 400);
+  }
+
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return c.text('invalid protocol', 400);
+    }
+
+    const headers: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+      'Referer': 'https://netmirror.app/',
+    };
+
+    const range = c.req.header('range');
+    if (range) {
+      headers['Range'] = range;
+    }
+
+    const resp = await fetch(targetUrl, {
+      method: 'GET',
+      headers,
+    });
+
+    const respHeaders = new Headers(resp.headers);
+    respHeaders.set('Access-Control-Allow-Origin', '*');
+    respHeaders.set('Access-Control-Allow-Headers', '*');
+    respHeaders.set('Cache-Control', 'public, max-age=604800, immutable');
+    respHeaders.set('Accept-Ranges', 'bytes');
+    if (!respHeaders.get('Content-Type')) {
+      respHeaders.set('Content-Type', 'video/mp2t');
+    }
+
+    return new Response(resp.body, {
+      status: resp.status,
+      headers: respHeaders,
+    });
+  } catch (err: any) {
+    console.error('Segment proxy error:', err);
+    return c.text(`Segment proxy error: ${err?.message || err}`, 502);
+  }
+});
+
+// 9. Relay / Fallback Proxy to Go Backend (Feeds, HLS playlists, Subtitles)
 app.all('/v1/*', async (c) => {
   const origin = new OriginClient(c.env);
   const path = c.req.path;

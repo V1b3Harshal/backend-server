@@ -26,9 +26,10 @@ type StremioManifest struct {
 }
 
 type StremioCatalog struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Type           string   `json:"type"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	ExtraSupported []string `json:"extraSupported,omitempty"`
 }
 
 type StremioStream struct {
@@ -68,22 +69,48 @@ type StremioSubtitlesResponse struct {
 // HandleStremioManifest serves standard Stremio Addon Protocol v3 manifest
 func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 	manifest := StremioManifest{
-		ID:          "org.cncverse.addon",
+		ID:          "xyz.hprime.stream",
 		Version:     "2.0.0",
-		Name:        "CNC Verse Streams",
-		Description: "Watch movies and series from Netflix, Prime Video, HotStar, and Disney with genuine 1080p relay streams and multi-audio support.",
-		Resources:   []string{"stream", "catalog", "subtitles"},
+		Name:        "HPrime Stream Hub",
+		Description: "Ultra-fast global streaming with Bunny CDN edge acceleration and Cinemeta IMDb integration.",
+		Resources:   []string{"catalog", "meta", "stream", "subtitles"},
 		Types:       []string{"movie", "series"},
 		Catalogs: []StremioCatalog{
 			{
-				Type: "movie",
-				ID:   "cncverse_trending_movies",
-				Name: "CNC Verse Trending Movies",
+				Type:           "movie",
+				ID:             "top",
+				Name:           "Popular Movies",
+				ExtraSupported: []string{"search", "genre", "skip"},
 			},
 			{
-				Type: "series",
-				ID:   "cncverse_trending_series",
-				Name: "CNC Verse Trending Series",
+				Type:           "series",
+				ID:             "top",
+				Name:           "Popular Series",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "year",
+				Name:           "New Movies",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "year",
+				Name:           "New Series",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "imdbRating",
+				Name:           "Top Rated Movies",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "imdbRating",
+				Name:           "Top Rated Series",
+				ExtraSupported: []string{"search", "genre", "skip"},
 			},
 		},
 		IDPrefixes: []string{"tt", "cnc_"},
@@ -94,7 +121,7 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(manifest)
 }
 
-// HandleStremioCatalog handles GET /catalog/{type}/{id}.json
+// HandleStremioCatalog handles GET /catalog/{type}/{id}.json and extra parameters
 func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/catalog/")
 	path = strings.TrimSuffix(path, ".json")
@@ -106,22 +133,55 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 
 	mtype := parts[0]
 	catalogID := parts[1]
+	extra := ""
+	if len(parts) > 2 {
+		extra = strings.Join(parts[2:], "/")
+	}
 
-	cacheKey := fmt.Sprintf("stremio:cat:%s:%s", mtype, catalogID)
+	cacheKey := fmt.Sprintf("stremio:cat:%s:%s:%s", mtype, catalogID, extra)
 	if cached, ok := s.getCache(cacheKey); ok {
 		jsonResponse(w, http.StatusOK, cached)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Map catalogID to Cinemeta standard catalogs
+	cinemetaCatID := "top"
+	if catalogID == "year" || catalogID == "imdbRating" || catalogID == "top" {
+		cinemetaCatID = catalogID
+	}
+
+	var cinemetaURL string
+	if extra != "" {
+		cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/%s/%s.json", mtype, cinemetaCatID, extra)
+	} else {
+		cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/%s.json", mtype, cinemetaCatID)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
+	req, err := http.NewRequestWithContext(ctx, "GET", cinemetaURL, nil)
+	if err == nil {
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Do(req)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			defer resp.Body.Close()
+			var catResp StremioCatalogResponse
+			if err := json.NewDecoder(resp.Body).Decode(&catResp); err == nil && len(catResp.Metas) > 0 {
+				s.setCache(cacheKey, catResp, 2*time.Hour)
+				jsonResponse(w, http.StatusOK, catResp)
+				return
+			}
+		}
+	}
+
+	// Fallback to provider feed if Cinemeta is unreachable
 	p := s.providers["nf"]
 	if p == nil {
 		jsonResponse(w, http.StatusOK, StremioCatalogResponse{Metas: []StremioMeta{}})
 		return
 	}
-
 	feed, err := p.GetFeed(ctx)
 	if err != nil || feed == nil {
 		jsonResponse(w, http.StatusOK, StremioCatalogResponse{Metas: []StremioMeta{}})
@@ -149,6 +209,65 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	resp := StremioCatalogResponse{Metas: metas}
 	s.setCache(cacheKey, resp, 1*time.Hour)
 	jsonResponse(w, http.StatusOK, resp)
+}
+
+// HandleStremioMeta handles GET /meta/{type}/{id}.json
+func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/meta/")
+	path = strings.TrimSuffix(path, ".json")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		http.Error(w, "invalid meta request", http.StatusBadRequest)
+		return
+	}
+
+	mtype := parts[0]
+	id := parts[1]
+
+	cacheKey := fmt.Sprintf("stremio:meta:%s:%s", mtype, id)
+	if cached, ok := s.getCache(cacheKey); ok {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached.([]byte))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	if strings.HasPrefix(id, "tt") {
+		cinemetaURL := fmt.Sprintf("https://v3-cinemeta.strem.io/meta/%s/%s.json", mtype, id)
+		req, err := http.NewRequestWithContext(ctx, "GET", cinemetaURL, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+			client := &http.Client{Timeout: 10 * time.Second}
+			resp, err := client.Do(req)
+			if err == nil && resp.StatusCode == http.StatusOK {
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				if err == nil && len(body) > 0 {
+					s.setCache(cacheKey, body, 6*time.Hour)
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Set("Access-Control-Allow-Origin", "*")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(body)
+					return
+				}
+			}
+		}
+	}
+
+	fallback := map[string]any{
+		"meta": map[string]any{
+			"id":         id,
+			"type":       mtype,
+			"name":       id,
+			"poster":     fmt.Sprintf("https://images.metahub.space/poster/medium/%s/img", id),
+			"background": fmt.Sprintf("https://images.metahub.space/background/medium/%s/img", id),
+		},
+	}
+	jsonResponse(w, http.StatusOK, fallback)
 }
 
 // HandleStremioStream handles GET /stream/{type}/{id}.json
@@ -256,8 +375,13 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, title, provider string) []StremioStream {
 	var streams []StremioStream
 
+	streamBase := "https://uncanny-stream.b-cdn.net"
+	if strings.Contains(selfBase, "localhost") || strings.Contains(selfBase, "127.0.0.1") {
+		streamBase = selfBase
+	}
+
 	// 1080p Stream
-	url1080 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=1080p", selfBase, url.QueryEscape(id), url.QueryEscape(provider))
+	url1080 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=1080p", streamBase, url.QueryEscape(id), url.QueryEscape(provider))
 	streams = append(streams, StremioStream{
 		Name:  "CNC Verse [1080p]",
 		Title: fmt.Sprintf("⚡ 1080p Full HD • NewTV Direct Relay\n%s • Multi-Audio • Subtitles", title),
@@ -268,7 +392,7 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 	})
 
 	// 720p Stream
-	url720 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=720p", selfBase, url.QueryEscape(id), url.QueryEscape(provider))
+	url720 := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=720p", streamBase, url.QueryEscape(id), url.QueryEscape(provider))
 	streams = append(streams, StremioStream{
 		Name:  "CNC Verse [720p]",
 		Title: fmt.Sprintf("⚡ 720p HD • NewTV Direct Relay\n%s • Fast Buffer", title),
@@ -280,7 +404,7 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 
 	// Mobile Stream
 	mobProv := strings.TrimPrefix(provider, "desktop_")
-	urlMob := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s", selfBase, url.QueryEscape(id), url.QueryEscape(mobProv))
+	urlMob := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s", streamBase, url.QueryEscape(id), url.QueryEscape(mobProv))
 	streams = append(streams, StremioStream{
 		Name:  "CNC Verse Mobile",
 		Title: fmt.Sprintf("📱 1080p Mobile Engine\n%s • High Speed Stream", title),

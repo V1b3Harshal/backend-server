@@ -1,19 +1,24 @@
 import { Hono } from 'hono';
 import { Bindings, StremioManifest, StremioStreamsResponse, StremioCatalogResponse } from '../types';
 import { OriginClient } from '../services/originClient';
+import { maskAndAccelerateStreams } from '../services/bunnyRelay';
 
 export const stremioRouter = new Hono<{ Bindings: Bindings }>();
 
 const MANIFEST: StremioManifest = {
   id: 'xyz.hprime.stream',
-  version: '1.0.0',
+  version: '2.0.0',
   name: 'HPrime Stream Hub',
-  description: 'High-performance edge stream resolution and multi-provider relay aggregator.',
+  description: 'Ultra-fast edge stream resolution with Bunny CDN acceleration and Cinemeta IMDb integration.',
   resources: ['catalog', 'meta', 'stream', 'subtitles'],
   types: ['movie', 'series', 'anime'],
   catalogs: [
-    { type: 'movie', id: 'hprime_movies', name: 'HPrime Movies' },
-    { type: 'series', id: 'hprime_series', name: 'HPrime Series' },
+    { type: 'movie', id: 'top', name: 'Popular Movies' },
+    { type: 'series', id: 'top', name: 'Popular Series' },
+    { type: 'movie', id: 'year', name: 'New Movies' },
+    { type: 'series', id: 'year', name: 'New Series' },
+    { type: 'movie', id: 'imdbRating', name: 'Top Rated Movies' },
+    { type: 'series', id: 'imdbRating', name: 'Top Rated Series' },
   ],
   idPrefixes: ['tt', 'cnc_'],
   behaviorHints: {
@@ -35,7 +40,7 @@ stremioRouter.get('/manifest.json', (c) => {
 
 /**
  * GET /catalog/:type/:id
- * Stremio catalog listings
+ * Stremio catalog listings (Cinemeta standard with IMDb tt... IDs)
  */
 stremioRouter.get('/catalog/:type/:id', async (c) => {
   const type = c.req.param('type');
@@ -59,9 +64,40 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
     }
   }
 
-  const catalog = await origin.getCatalog(type, id);
+  // 1. Fetch from Cinemeta
+  try {
+    let cinemetaCat = id;
+    if (id !== 'top' && id !== 'year' && id !== 'imdbRating') {
+      cinemetaCat = 'top';
+    }
+    const cinemetaUrl = `https://v3-cinemeta.strem.io/catalog/${type}/${cinemetaCat}.json`;
+    const resp = await fetch(cinemetaUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+    });
 
-  if (c.env.CACHE && catalog.metas.length > 0) {
+    if (resp.ok) {
+      const data: any = await resp.json();
+      if (data && Array.isArray(data.metas) && data.metas.length > 0) {
+        if (c.env.CACHE) {
+          c.executionCtx?.waitUntil(
+            c.env.CACHE.put(cacheKey, JSON.stringify(data), { expirationTtl: 7200 })
+          );
+        }
+        c.header('Content-Type', 'application/json; charset=utf-8');
+        c.header('Access-Control-Allow-Origin', '*');
+        c.header('Cache-Control', 'public, max-age=7200');
+        return c.json(data);
+      }
+    }
+  } catch (err) {
+    console.warn('Cinemeta catalog fetch error:', err);
+  }
+
+  // 2. Fallback to Origin scraper service
+  const catalog = await origin.getCatalog(type, id);
+  if (c.env.CACHE && catalog.metas && catalog.metas.length > 0) {
     c.executionCtx?.waitUntil(
       c.env.CACHE.put(cacheKey, JSON.stringify(catalog), { expirationTtl: 3600 })
     );
@@ -75,12 +111,53 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
 
 /**
  * GET /meta/:type/:id
- * Stremio metadata endpoint
+ * Stremio metadata endpoint (Official Cinemeta resolver with IMDb tt... IDs)
  */
 stremioRouter.get('/meta/:type/:id', async (c) => {
   const type = c.req.param('type');
   const rawId = c.req.param('id');
   const id = rawId.replace(/\.json$/, '');
+
+  const cacheKey = `meta:${type}:${id}`;
+  if (c.env.CACHE) {
+    try {
+      const cached = await c.env.CACHE.get(cacheKey);
+      if (cached) {
+        c.header('Content-Type', 'application/json; charset=utf-8');
+        c.header('Access-Control-Allow-Origin', '*');
+        c.header('X-Cache-Status', 'HIT-KV');
+        return c.newResponse(cached, 200);
+      }
+    } catch {
+      // Ignore cache read errors
+    }
+  }
+
+  if (id.startsWith('tt')) {
+    try {
+      const cinemetaUrl = `https://v3-cinemeta.strem.io/meta/${type}/${id}.json`;
+      const resp = await fetch(cinemetaUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        },
+      });
+
+      if (resp.ok) {
+        const bodyText = await resp.text();
+        if (c.env.CACHE) {
+          c.executionCtx?.waitUntil(
+            c.env.CACHE.put(cacheKey, bodyText, { expirationTtl: 21600 })
+          );
+        }
+        c.header('Content-Type', 'application/json; charset=utf-8');
+        c.header('Access-Control-Allow-Origin', '*');
+        c.header('Cache-Control', 'public, max-age=21600');
+        return c.newResponse(bodyText, 200);
+      }
+    } catch (err) {
+      console.warn('Cinemeta meta fetch error:', err);
+    }
+  }
 
   // Basic fallback metadata generator for Stremio clients
   return c.json({
@@ -90,7 +167,7 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
       name: id.startsWith('tt') ? `Title (${id})` : id,
       poster: `https://images.metahub.space/poster/medium/${id}/img`,
       background: `https://images.metahub.space/background/medium/${id}/img`,
-    }
+    },
   });
 });
 
@@ -104,6 +181,8 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
   const id = rawId.replace(/\.json$/, '');
   const origin = new OriginClient(c.env);
 
+  let streamsResp: StremioStreamsResponse = { streams: [] };
+
   // 1. Check D1 SQLite stream_cache first
   if (c.env.DB) {
     try {
@@ -112,38 +191,43 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
       ).bind(`stream:${type}:${id}`, Date.now()).first<{ streams_json: string }>();
 
       if (cached && cached.streams_json) {
-        c.header('Content-Type', 'application/json; charset=utf-8');
-        c.header('Access-Control-Allow-Origin', '*');
-        c.header('X-Cache-Status', 'HIT-D1');
-        return c.newResponse(cached.streams_json, 200);
+        const parsed = JSON.parse(cached.streams_json) as StremioStreamsResponse;
+        if (Array.isArray(parsed.streams) && parsed.streams.length > 0) {
+          streamsResp = parsed;
+        }
       }
     } catch (err) {
       console.warn('D1 cache lookup warning:', err);
     }
   }
 
-  // 2. Fetch fresh streams from Origin Go scraper service
-  const streamsResp = await origin.getStreams(type, id);
+  // 2. Fetch fresh streams from Origin scraper service if not in cache
+  if (!streamsResp.streams || streamsResp.streams.length === 0) {
+    streamsResp = await origin.getStreams(type, id);
 
-  // 3. Cache valid streams in D1 (12 hours)
-  if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0) {
-    const expiresAt = Date.now() + (12 * 3600 * 1000);
-    const jsonStr = JSON.stringify(streamsResp);
-    c.executionCtx?.waitUntil(
-      c.env.DB.prepare(`
-        INSERT INTO stream_cache (cache_key, media_id, streams_json, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(cache_key) DO UPDATE SET
-          streams_json = excluded.streams_json,
-          expires_at = excluded.expires_at
-      `).bind(`stream:${type}:${id}`, id, jsonStr, Date.now(), expiresAt).run()
-    );
+    // Cache valid streams in D1 (12 hours)
+    if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0) {
+      const expiresAt = Date.now() + (12 * 3600 * 1000);
+      const jsonStr = JSON.stringify(streamsResp);
+      c.executionCtx?.waitUntil(
+        c.env.DB.prepare(`
+          INSERT INTO stream_cache (cache_key, media_id, streams_json, created_at, expires_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(cache_key) DO UPDATE SET
+            streams_json = excluded.streams_json,
+            expires_at = excluded.expires_at
+        `).bind(`stream:${type}:${id}`, id, jsonStr, Date.now(), expiresAt).run()
+      );
+    }
   }
+
+  // 3. Apply autonomous Bunny CDN relay, IP/server masking, and token security
+  const securedStreams = await maskAndAccelerateStreams(streamsResp.streams || []);
 
   c.header('Content-Type', 'application/json; charset=utf-8');
   c.header('Access-Control-Allow-Origin', '*');
   c.header('Cache-Control', 'public, max-age=600');
-  return c.json(streamsResp);
+  return c.json({ streams: securedStreams });
 });
 
 /**

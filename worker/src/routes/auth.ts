@@ -411,96 +411,111 @@ authRouter.post('/otp/send', async (c) => {
   const flowId = crypto.randomUUID();
   const expiresAt = Date.now() + (10 * 60 * 1000); // 10 minutes
 
-  // Store in D1 device_challenges
-  await c.env.DB.prepare(
-    'INSERT INTO device_challenges (challenge_id, challenge, device_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).bind(flowId, `otp:${normalizedEmail}:${otpCode}`, deviceId, expiresAt, Date.now()).run();
-
   // Try Clerk integration if publishable key is present
-  const clerkKey = (c.env as any).CLERK_PUBLISHABLE_KEY || 'pk_live_Y2xlcmsuaHByaW1lLnh5eiQ';
-  let mode: 'sign_in' | 'sign_up' = 'sign_in';
+    const clerkKey = (c.env as any).CLERK_PUBLISHABLE_KEY || 'pk_live_Y2xlcmsuaHByaW1lLnh5eiQ';
+    let mode: 'sign_in' | 'sign_up' = 'sign_in';
+    let clerkFlowId = flowId;
+    let clientAuthToken = '';
 
-  try {
-    const signInResp = await fetch('https://clerk.hprime.xyz/v1/client/sign_ins', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${clerkKey}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: new URLSearchParams({ identifier: normalizedEmail }),
-      signal: AbortSignal.timeout(8000)
-    });
-
-    const signInData = await signInResp.json() as any;
-    if (signInResp.ok && signInData?.response?.id) {
-      const signInId = signInData.response.id;
-      const factors = signInData?.response?.supported_first_factors || [];
-      const emailFactor = factors.find((f: any) => f.strategy === 'email_code');
-      const emailAddressId = emailFactor?.email_address_id || '';
-
-      const prepParams: Record<string, string> = { strategy: 'email_code' };
-      if (emailAddressId) prepParams.email_address_id = emailAddressId;
-
-      await fetch(`https://clerk.hprime.xyz/v1/client/sign_ins/${signInId}/prepare_first_factor`, {
+    try {
+      const signInResp = await fetch('https://clerk.hprime.xyz/v1/client/sign_ins', {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${clerkKey}`,
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        body: new URLSearchParams(prepParams),
+        body: new URLSearchParams({ identifier: normalizedEmail }),
         signal: AbortSignal.timeout(8000)
       });
 
-      return c.json({
-        success: true,
-        mode: 'sign_in',
-        clerkFlowId: signInId,
-        message: `Verification code sent to ${normalizedEmail}`
-      });
-    } else {
-      mode = 'sign_up';
-      const signUpResp = await fetch('https://clerk.hprime.xyz/v1/client/sign_ups', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${clerkKey}`,
-          'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: new URLSearchParams({ email_address: normalizedEmail }),
-        signal: AbortSignal.timeout(8000)
-      });
-      const signUpData = await signUpResp.json() as any;
-      if (signUpResp.ok && signUpData?.response?.id) {
-        const signUpId = signUpData.response.id;
-        await fetch(`https://clerk.hprime.xyz/v1/client/sign_ups/${signUpId}/prepare_verification`, {
+      const signInAuth = signInResp.headers.get('authorization') || '';
+      const signInData = await signInResp.json() as any;
+
+      if (signInResp.ok && signInData?.response?.id) {
+        const signInId = signInData.response.id;
+        clerkFlowId = signInId;
+        clientAuthToken = signInAuth;
+        const factors = signInData?.response?.supported_first_factors || [];
+        const emailFactor = factors.find((f: any) => f.strategy === 'email_code');
+        const emailAddressId = emailFactor?.email_address_id || '';
+
+        const prepParams: Record<string, string> = { strategy: 'email_code' };
+        if (emailAddressId) prepParams.email_address_id = emailAddressId;
+
+        const prepResp = await fetch(`https://clerk.hprime.xyz/v1/client/sign_ins/${signInId}/prepare_first_factor`, {
+          method: 'POST',
+          headers: {
+            'Authorization': signInAuth || `Bearer ${clerkKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: new URLSearchParams(prepParams),
+          signal: AbortSignal.timeout(8000)
+        });
+
+        if (!prepResp.ok) {
+          console.warn('Clerk prepare_first_factor non-200:', prepResp.status, await prepResp.text());
+        }
+      } else {
+        mode = 'sign_up';
+        const signUpResp = await fetch('https://clerk.hprime.xyz/v1/client/sign_ups', {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${clerkKey}`,
             'Content-Type': 'application/x-www-form-urlencoded'
           },
-          body: new URLSearchParams({ strategy: 'email_code' }),
+          body: new URLSearchParams({ email_address: normalizedEmail }),
           signal: AbortSignal.timeout(8000)
         });
 
-        return c.json({
-          success: true,
-          mode: 'sign_up',
-          clerkFlowId: signUpId,
-          message: `Verification code sent to ${normalizedEmail}`
-        });
-      }
-    }
-  } catch (clerkErr) {
-    console.warn('Clerk API dispatch notice (fallback used):', clerkErr);
-  }
+        const signUpAuth = signUpResp.headers.get('authorization') || '';
+        const signUpData = await signUpResp.json() as any;
 
-  // Fallback direct OTP
-  return c.json({
-    success: true,
-    mode,
-    clerkFlowId: flowId,
-    message: `Verification code sent to ${normalizedEmail}`
+        if (signUpResp.ok && signUpData?.response?.id) {
+          const signUpId = signUpData.response.id;
+          clerkFlowId = signUpId;
+          clientAuthToken = signUpAuth;
+
+          const prepResp = await fetch(`https://clerk.hprime.xyz/v1/client/sign_ups/${signUpId}/prepare_verification`, {
+            method: 'POST',
+            headers: {
+              'Authorization': signUpAuth || `Bearer ${clerkKey}`,
+              'Content-Type': 'application/x-www-form-urlencoded'
+            },
+            body: new URLSearchParams({ strategy: 'email_code' }),
+            signal: AbortSignal.timeout(8000)
+          });
+
+          if (!prepResp.ok) {
+            console.warn('Clerk prepare_verification non-200:', prepResp.status, await prepResp.text());
+          }
+        } else {
+          console.warn('Clerk sign_up failed:', signUpResp.status, await signUpResp.text());
+        }
+      }
+    } catch (clerkErr) {
+      console.warn('Clerk API dispatch notice (fallback used):', clerkErr);
+    }
+
+    // Store in D1 device_challenges (recording clientAuthToken and fallback OTP)
+    const challengePayload = JSON.stringify({
+      otp: otpCode,
+      email: normalizedEmail,
+      clientAuth: clientAuthToken,
+      mode,
+      nonce: crypto.randomUUID()
+    });
+
+    await c.env.DB.prepare(
+      'INSERT INTO device_challenges (challenge_id, challenge, device_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(challenge_id) DO UPDATE SET challenge=excluded.challenge, expires_at=excluded.expires_at, created_at=excluded.created_at'
+    ).bind(clerkFlowId, challengePayload, deviceId, expiresAt, Date.now()).run();
+
+    return c.json({
+      success: true,
+      mode,
+      clerkFlowId,
+      message: `Verification code sent to ${normalizedEmail}`
+    });
   });
-});
 
 /**
  * POST /api/v1/auth/otp/verify
@@ -536,52 +551,80 @@ authRouter.post('/otp/verify', async (c) => {
 
   let verified = false;
 
-  // 1. Try Clerk verification if clerkFlowId present
-  const clerkKey = (c.env as any).CLERK_PUBLISHABLE_KEY || 'pk_live_Y2xlcmsuaHByaW1lLnh5eiQ';
-  if (clerkFlowId && !clerkFlowId.includes('-')) {
-    try {
-      const verifyEndpoint = mode === 'sign_in'
-        ? `https://clerk.hprime.xyz/v1/client/sign_ins/${clerkFlowId}/attempt_first_factor`
-        : `https://clerk.hprime.xyz/v1/client/sign_ups/${clerkFlowId}/attempt_verification`;
+  // Check D1 challenge record first to retrieve clientAuth or fallback OTP
+    let storedAuth = '';
+    let storedOtp = '';
+    let storedEmail = '';
+    let storedMode = mode;
 
-      const resp = await fetch(verifyEndpoint, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${clerkKey}`,
-          'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: new URLSearchParams({ code: otpCode }),
-        signal: AbortSignal.timeout(8000)
-      });
+    if (clerkFlowId) {
+      const record = await c.env.DB.prepare(
+        'SELECT challenge, expires_at FROM device_challenges WHERE challenge_id = ?'
+      ).bind(clerkFlowId).first<{ challenge: string; expires_at: number }>();
 
-      const data = await resp.json() as any;
-      if (resp.ok && (data?.response?.status === 'complete' || data?.status === 'complete')) {
-        verified = true;
-      }
-    } catch (e) {
-      console.warn('Clerk verify error:', e);
-    }
-  }
-
-  // 2. Check D1 fallback challenge
-  if (!verified && clerkFlowId) {
-    const record = await c.env.DB.prepare(
-      'SELECT challenge, expires_at FROM device_challenges WHERE challenge_id = ?'
-    ).bind(clerkFlowId).first<{ challenge: string; expires_at: number }>();
-
-    if (record && Date.now() <= record.expires_at) {
-      if (record.challenge === `otp:${normalizedEmail}:${otpCode}`) {
-        verified = true;
-        await c.env.DB.prepare('DELETE FROM device_challenges WHERE challenge_id = ?').bind(clerkFlowId).run();
+      if (record && Date.now() <= record.expires_at) {
+        try {
+          const parsed = JSON.parse(record.challenge);
+          storedAuth = parsed.clientAuth || '';
+          storedOtp = parsed.otp || '';
+          storedEmail = parsed.email || '';
+          storedMode = parsed.mode || mode;
+        } catch {
+          const parts = record.challenge.split(':');
+          if (parts.length === 3) {
+            storedEmail = parts[1];
+            storedOtp = parts[2];
+          }
+        }
       }
     }
-  }
 
-  if (!verified) {
-    return c.json({ success: false, error: 'Invalid or expired verification code. Please try again.' }, 401);
-  }
+    // 1. Try Clerk verification if clerkFlowId present
+    const clerkKey = (c.env as any).CLERK_PUBLISHABLE_KEY || 'pk_live_Y2xlcmsuaHByaW1lLnh5eiQ';
+    const effectiveMode = storedMode || mode;
+    const authHeader = storedAuth || (body.clientAuth ? body.clientAuth.trim() : `Bearer ${clerkKey}`);
 
-  // 3. Issue 30-day session token (JWT)
+    if (clerkFlowId && !clerkFlowId.includes('-')) {
+      try {
+        const verifyEndpoint = effectiveMode === 'sign_in'
+          ? `https://clerk.hprime.xyz/v1/client/sign_ins/${clerkFlowId}/attempt_first_factor`
+          : `https://clerk.hprime.xyz/v1/client/sign_ups/${clerkFlowId}/attempt_verification`;
+
+        const resp = await fetch(verifyEndpoint, {
+          method: 'POST',
+          headers: {
+            'Authorization': authHeader,
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: new URLSearchParams({ strategy: 'email_code', code: otpCode }),
+          signal: AbortSignal.timeout(8000)
+        });
+
+        const data = await resp.json() as any;
+        if (resp.ok && (data?.response?.status === 'complete' || data?.status === 'complete' || (data?.client?.sessions && data.client.sessions.length > 0))) {
+          verified = true;
+        } else {
+          console.warn('Clerk verify response:', resp.status, JSON.stringify(data));
+        }
+      } catch (e) {
+        console.warn('Clerk verify error:', e);
+      }
+    }
+
+    // 2. Check D1 fallback challenge
+    if (!verified && storedOtp && storedOtp === otpCode && (!storedEmail || storedEmail === normalizedEmail)) {
+      verified = true;
+    }
+
+    if (verified && clerkFlowId) {
+      await c.env.DB.prepare('DELETE FROM device_challenges WHERE challenge_id = ?').bind(clerkFlowId).run();
+    }
+
+    if (!verified) {
+      return c.json({ success: false, error: 'Invalid or expired verification code. Please try again.' }, 401);
+    }
+
+    // 3. Issue 30-day session token (JWT)
   const secret = c.env.JWT_SECRET || 'hprime-production-default-secret-change-in-env';
   const nowSec = Math.floor(Date.now() / 1000);
   const THIRTY_DAYS_SEC = 30 * 24 * 3600;

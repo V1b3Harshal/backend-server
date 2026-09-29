@@ -425,6 +425,7 @@ func FetchAndRewriteChildPlaylist(
 	ctx context.Context,
 	ps *client.PinnedSession,
 	variantURL string,
+	segmentRelayBase string,
 ) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", variantURL, nil)
 	if err != nil {
@@ -475,10 +476,14 @@ func FetchAndRewriteChildPlaylist(
 
 		if !strings.HasPrefix(trimmed, "#") {
 			// Segment line
+			segURL := trimmed
 			if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
-				out = append(out, cdnBaseDir+trimmed)
+				segURL = cdnBaseDir + trimmed
+			}
+			if segmentRelayBase != "" {
+				out = append(out, segmentRelayBase+url.QueryEscape(segURL))
 			} else {
-				out = append(out, trimmed)
+				out = append(out, segURL)
 			}
 		} else {
 			out = append(out, line)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -372,7 +374,7 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	selfBase := fmt.Sprintf("%s://%s", scheme, host)
 
 	// Cache key for master / child
-	cacheKey := fmt.Sprintf("hls:%s:%s:q=%s", provKey, id, quality)
+	cacheKey := fmt.Sprintf("hls:%s:%s:q=%s:%s", provKey, id, quality, host)
 	if cached, ok := s.getCache(cacheKey); ok {
 		if body, ok := cached.([]byte); ok {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -421,7 +423,12 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	childBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, targetVariant)
+	relayBase := "https://uncanny-stream.b-cdn.net/v1/hls/segment?url="
+	if strings.Contains(r.Host, "localhost") || strings.Contains(r.Host, "127.0.0.1") {
+		relayBase = selfBase + "/v1/hls/segment?url="
+	}
+
+	childBytes, err := provider.FetchAndRewriteChildPlaylist(ctx, parsedMaster.PinnedPS, targetVariant, relayBase)
 	if err != nil {
 		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed rewriting child id=%s q=%s: %v", id, quality, err), nil)
 		http.Error(w, fmt.Sprintf("failed fetching child playlist: %v", err), http.StatusInternalServerError)
@@ -433,6 +440,64 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(childBytes)
 }
 
+// HandleHLSSegment proxies video segments (.jpg/.ts) from upstream CDNs with caching.
+// GET /v1/hls/segment?url={escaped_upstream_url}
+func (s *Server) HandleHLSSegment(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if rawURL == "" {
+		http.Error(w, "missing 'url' query parameter", http.StatusBadRequest)
+		return
+	}
+
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		http.Error(w, "invalid segment url", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+	if err != nil {
+		http.Error(w, "failed building segment request", http.StatusInternalServerError)
+		return
+	}
+
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://netmirror.app/")
+	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("upstream segment fetch failed: %v", err), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "video/mp2t")
+	}
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		w.Header().Set("Content-Range", cr)
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
 // SetupRoutes registers all endpoints with standard CORS and recovery wrappers.
 func (s *Server) SetupRoutes() http.Handler {
 	mux := http.NewServeMux()
@@ -442,10 +507,12 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/v1/resolve", s.HandleResolve)
 	mux.HandleFunc("/v1/feed", s.HandleFeed)
 	mux.HandleFunc("/v1/hls/playlist.m3u8", s.HandleHLSPlaylist)
+	mux.HandleFunc("/v1/hls/segment", s.HandleHLSSegment)
 	mux.HandleFunc("/v1/subtitles", s.HandleOnlineSubtitles)
 	// Stremio Addon Protocol v3 Endpoints
 	mux.HandleFunc("/manifest.json", s.HandleStremioManifest)
 	mux.HandleFunc("/catalog/", s.HandleStremioCatalog)
+	mux.HandleFunc("/meta/", s.HandleStremioMeta)
 	mux.HandleFunc("/stream/", s.HandleStremioStream)
 	mux.HandleFunc("/subtitles/", s.HandleStremioSubtitles)
 	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
