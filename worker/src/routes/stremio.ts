@@ -67,17 +67,19 @@ stremioRouter.get('/manifest.json', async (c) => {
 });
 
 /**
- * GET /catalog/:type/:id
- * Stremio catalog listings (Provider feeds + Cinemeta IMDb)
+ * GET /catalog/:type/:id and /catalog/:type/:id/:extra
+ * Stremio catalog listings (Provider feeds, Curated Hubs + Cinemeta & IMDb)
  */
-stremioRouter.get('/catalog/:type/:id', async (c) => {
+const handleCatalog = async (c: any) => {
   const type = c.req.param('type');
   const rawId = c.req.param('id');
   const id = rawId.replace(/\.json$/, '');
+  const rawExtra = c.req.param('extra');
+  const extra = rawExtra ? rawExtra.replace(/\.json$/, '') : undefined;
   const origin = new OriginClient(c.env);
 
   // Check cache
-  const cacheKey = `cat:v3:${type}:${id}`;
+  const cacheKey = extra ? `cat:v3:${type}:${id}:${extra}` : `cat:v3:${type}:${id}`;
   if (c.env.CACHE) {
     try {
       const cached = await c.env.CACHE.get(cacheKey);
@@ -92,10 +94,10 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
     }
   }
 
-  // 1. If provider-specific catalog (netflix, prime, hotstar, etc.), query origin Go service directly
-  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs'];
+  // 1. If provider-specific or curated hub catalog, query origin service directly
+  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs', 'anime', 'bollywood', 'korean', 'action'];
   if (providerCatalogs.includes(id)) {
-    const catalog = await origin.getCatalog(type, id);
+    const catalog = await origin.getCatalog(type, id, extra);
     if (catalog && catalog.metas && catalog.metas.length > 0) {
       if (c.env.CACHE) {
         c.executionCtx?.waitUntil(
@@ -116,7 +118,10 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
       cinemetaCat = 'top';
     }
 
-    const cinemetaUrl = `https://v3-cinemeta.strem.io/catalog/${type}/${cinemetaCat}.json`;
+    const cinemetaUrl = extra
+      ? `https://v3-cinemeta.strem.io/catalog/${type}/${cinemetaCat}/${extra}.json`
+      : `https://v3-cinemeta.strem.io/catalog/${type}/${cinemetaCat}.json`;
+
     const resp = await fetch(cinemetaUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -125,24 +130,22 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
 
     if (resp.ok) {
       const data: any = await resp.json();
-      if (data && Array.isArray(data.metas) && data.metas.length > 0) {
-        if (c.env.CACHE) {
-          c.executionCtx?.waitUntil(
-            c.env.CACHE.put(cacheKey, JSON.stringify(data), { expirationTtl: 7200 })
-          );
-        }
-        c.header('Content-Type', 'application/json; charset=utf-8');
-        c.header('Access-Control-Allow-Origin', '*');
-        c.header('Cache-Control', 'public, max-age=7200');
-        return c.json(data);
+      if (c.env.CACHE && data.metas && data.metas.length > 0) {
+        c.executionCtx?.waitUntil(
+          c.env.CACHE.put(cacheKey, JSON.stringify(data), { expirationTtl: 7200 })
+        );
       }
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=7200');
+      return c.json(data);
     }
   } catch (err) {
     console.warn('Cinemeta catalog fetch error:', err);
   }
 
   // 3. Fallback to Origin scraper service
-  const catalog = await origin.getCatalog(type, id);
+  const catalog = await origin.getCatalog(type, id, extra);
   if (c.env.CACHE && catalog.metas && catalog.metas.length > 0) {
     c.executionCtx?.waitUntil(
       c.env.CACHE.put(cacheKey, JSON.stringify(catalog), { expirationTtl: 3600 })
@@ -153,7 +156,10 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
   c.header('Access-Control-Allow-Origin', '*');
   c.header('Cache-Control', 'public, max-age=3600');
   return c.json(catalog);
-});
+};
+
+stremioRouter.get('/catalog/:type/:id', handleCatalog);
+stremioRouter.get('/catalog/:type/:id/:extra', handleCatalog);
 
 /**
  * GET /meta/:type/:id
