@@ -276,7 +276,13 @@ func (s *SessionManager) Prime(ctx context.Context, ps *PinnedSession, ott strin
 		return errors.New("cannot prime session without an active cookie")
 	}
 
-	primeURL := fmt.Sprintf("%s/mobile/search.php?s=alpha&t=%d", s.mainURL, time.Now().UnixMilli())
+	searchPath := "/mobile/search.php"
+	if ott == "hs" {
+		searchPath = "/mobile/hs/search.php"
+	} else if ott == "pv" {
+		searchPath = "/mobile/pv/search.php"
+	}
+	primeURL := fmt.Sprintf("%s%s?s=alpha&t=%d", s.mainURL, searchPath, time.Now().UnixMilli())
 	req, err := http.NewRequestWithContext(ctx, "GET", primeURL, nil)
 	if err != nil {
 		return err
