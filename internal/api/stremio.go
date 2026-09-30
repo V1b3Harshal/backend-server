@@ -103,25 +103,25 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "year",
 				Name:           "New Movies",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ExtraSupported: []string{"genre", "skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "year",
 				Name:           "New Series",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ExtraSupported: []string{"genre", "skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "imdbRating",
 				Name:           "Top Rated Movies",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ExtraSupported: []string{"genre", "skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "imdbRating",
 				Name:           "Top Rated Series",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ExtraSupported: []string{"genre", "skip"},
 			},
 
 			// 2. Direct Mirror Streaming Hubs
@@ -129,37 +129,37 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "netflix",
 				Name:           "Netflix Movies",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "netflix",
 				Name:           "Netflix Series",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "prime",
 				Name:           "Prime Video Movies",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "prime",
 				Name:           "Prime Video Series",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "hotstar",
 				Name:           "Hotstar & Disney Movies",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "hotstar",
 				Name:           "Hotstar & Disney Series",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 
 			// 3. High-Demand Curated Categories
@@ -167,37 +167,37 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "bollywood",
 				Name:           "Bollywood & Hindi Cinema",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "bollywood",
 				Name:           "Indian & Desi Series",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "korean",
 				Name:           "K-Drama & Asian Wave",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "korean",
 				Name:           "Korean & Asian Movies",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "action",
 				Name:           "Action & Sci-Fi Universe",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "anime",
 				Name:           "Anime & Animation",
-				ExtraSupported: []string{"search", "skip"},
+				ExtraSupported: []string{"skip"},
 			},
 		},
 		IDPrefixes: []string{"tt", "cnc_"},
@@ -518,12 +518,14 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 
 	// 3. Standard Cinemeta catalogs (top, year, imdbRating)
 	cinemetaCatID := "top"
-	if catalogID == "year" || catalogID == "imdbRating" || catalogID == "top" {
+	if searchQuery == "" && (catalogID == "year" || catalogID == "imdbRating" || catalogID == "top") {
 		cinemetaCatID = catalogID
 	}
 
 	var cinemetaURL string
-	if extra != "" {
+	if searchQuery != "" {
+		cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/search=%s.json", mtype, url.QueryEscape(searchQuery))
+	} else if extra != "" {
 		cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/%s/%s.json", mtype, cinemetaCatID, extra)
 	} else {
 		cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/%s.json", mtype, cinemetaCatID)
