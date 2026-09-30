@@ -238,53 +238,60 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	provKey := ""
 	switch catalogID {
 	case "netflix", "nf":
-		provKey = "nf"
+		provKey = "desktop_nf"
 	case "prime", "pv":
-		provKey = "pv"
+		provKey = "desktop_pv"
 	case "hotstar", "hs":
-		provKey = "hs"
+		provKey = "desktop_hs"
+	}
+
+	searchQuery := ""
+	if extra != "" {
+		for _, part := range strings.Split(extra, "&") {
+			if strings.HasPrefix(part, "search=") {
+				searchQuery = strings.TrimPrefix(part, "search=")
+				if unescaped, err := url.QueryUnescape(searchQuery); err == nil {
+					searchQuery = unescaped
+				}
+				searchQuery = strings.TrimSpace(searchQuery)
+			}
+		}
 	}
 
 	if provKey != "" {
 		p := s.providers[provKey]
 		if p == nil {
-			p = s.providers["nf"]
+			if strings.HasPrefix(provKey, "desktop_") {
+				p = s.providers[strings.TrimPrefix(provKey, "desktop_")]
+			}
+			if p == nil {
+				p = s.providers["nf"]
+			}
 		}
 		if p != nil {
-			feed, err := p.GetFeed(ctx)
-			if err == nil && feed != nil {
-				var metas []StremioMeta
-				seen := make(map[string]bool)
-				isMovieCat := (mtype == "movie")
+			var metas []StremioMeta
+			seen := make(map[string]bool)
+			isMovieCat := (mtype == "movie")
 
-				type candidateItem struct {
-					id        string
-					secTitle  string
-					posterURL string
-					title     string
-				}
-				var candidates []candidateItem
+			type candidateItem struct {
+				id        string
+				secTitle  string
+				posterURL string
+				title     string
+			}
+			var candidates []candidateItem
 
-				for _, sec := range feed.Sections {
-					secTitle := strings.ToLower(sec.Title)
-					isSeriesSec := strings.Contains(secTitle, "tv") || strings.Contains(secTitle, "series") || strings.Contains(secTitle, "shows") || strings.Contains(secTitle, "specials")
-					isMovieSec := strings.Contains(secTitle, "movie") || strings.Contains(secTitle, "film")
-
-					if isMovieCat && isSeriesSec && !isMovieSec {
-						continue
-					}
-					if !isMovieCat && isMovieSec && !isSeriesSec {
-						continue
-					}
-
-					for _, item := range sec.Items {
+			if searchQuery != "" {
+				sItems, err := p.Search(ctx, searchQuery)
+				if err == nil {
+					for _, item := range sItems {
 						if seen[item.ID] {
 							continue
 						}
 						seen[item.ID] = true
 						candidates = append(candidates, candidateItem{
 							id:        item.ID,
-							secTitle:  sec.Title,
+							secTitle:  "Search",
 							posterURL: item.PosterURL,
 							title:     item.Title,
 						})
@@ -292,10 +299,43 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 							break
 						}
 					}
-					if len(candidates) >= 30 {
-						break
+				}
+			} else {
+				feed, err := p.GetFeed(ctx)
+				if err == nil && feed != nil {
+					for _, sec := range feed.Sections {
+						secTitle := strings.ToLower(sec.Title)
+						isSeriesSec := strings.Contains(secTitle, "tv") || strings.Contains(secTitle, "series") || strings.Contains(secTitle, "shows") || strings.Contains(secTitle, "specials")
+						isMovieSec := strings.Contains(secTitle, "movie") || strings.Contains(secTitle, "film")
+
+						if isMovieCat && isSeriesSec && !isMovieSec {
+							continue
+						}
+						if !isMovieCat && isMovieSec && !isSeriesSec {
+							continue
+						}
+
+						for _, item := range sec.Items {
+							if seen[item.ID] {
+								continue
+							}
+							seen[item.ID] = true
+							candidates = append(candidates, candidateItem{
+								id:        item.ID,
+								secTitle:  sec.Title,
+								posterURL: item.PosterURL,
+								title:     item.Title,
+							})
+							if len(candidates) >= 30 {
+								break
+							}
+						}
+						if len(candidates) >= 30 {
+							break
+						}
 					}
 				}
+			}
 
 				// Concurrently resolve real item titles & details
 				type resolvedMeta struct {
@@ -380,7 +420,6 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	}
 
 	// 2. Curated Genre & Regional Hubs (bollywood, korean, anime, action)
 	switch catalogID {
@@ -655,9 +694,15 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if details != nil {
+			resolvedType := mtype
+			if len(details.Episodes) > 0 {
+				resolvedType = "series"
+			} else if mtype == "series" && len(details.Episodes) == 0 {
+				resolvedType = "movie"
+			}
 			metaObj := map[string]any{
 				"id":          id,
-				"type":        mtype,
+				"type":        resolvedType,
 				"name":        details.Title,
 				"poster":      fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID),
 				"background":  fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID),
