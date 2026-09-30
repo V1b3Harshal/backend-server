@@ -191,14 +191,23 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
     const res = await origin.fetchOrigin(`/meta/${type}/${id}.json`, { method: 'GET' });
     if (res.ok) {
       const bodyText = await res.text();
-      if (c.env.CACHE) {
+      let shouldCache = true;
+      try {
+        const parsed = JSON.parse(bodyText);
+        if (type === 'series' && (!parsed?.meta?.videos || parsed.meta.videos.length === 0)) {
+          shouldCache = false;
+        }
+      } catch {
+        shouldCache = false;
+      }
+      if (c.env.CACHE && shouldCache) {
         c.executionCtx?.waitUntil(
           c.env.CACHE.put(cacheKey, bodyText, { expirationTtl: 21600 })
         );
       }
       c.header('Content-Type', 'application/json; charset=utf-8');
       c.header('Access-Control-Allow-Origin', '*');
-      c.header('Cache-Control', 'public, max-age=21600');
+      c.header('Cache-Control', shouldCache ? 'public, max-age=21600' : 'no-cache');
       return c.newResponse(bodyText, 200);
     }
   } catch (err) {

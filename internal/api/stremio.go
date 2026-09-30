@@ -633,13 +633,23 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Numeric or CNC ID: query provider details to get real title, plot, episodes
 		cleanID := strings.TrimPrefix(id, "cnc_")
+		cleanID = strings.TrimPrefix(cleanID, "hs_")
+		cleanID = strings.TrimPrefix(cleanID, "pv_")
+		cleanID = strings.TrimPrefix(cleanID, "dp_")
+		cleanID = strings.TrimPrefix(cleanID, "nf_")
+
 		var details *core.MediaDetails
-		for _, provName := range []string{"nf", "pv", "hs"} {
+		provCandidateKeys := []string{"desktop_hs", "desktop_nf", "desktop_pv", "desktop_dp", "hs", "nf", "pv"}
+		for _, provName := range provCandidateKeys {
 			if prov := s.providers[provName]; prov != nil {
 				d, err := prov.GetDetails(ctx, cleanID)
 				if err == nil && d != nil && d.Title != "" && d.Title != cleanID {
-					details = d
-					break
+					if details == nil || (mtype == "series" && len(d.Episodes) > 0 && len(details.Episodes) == 0) {
+						details = d
+						if mtype != "series" || len(d.Episodes) > 0 {
+							break
+						}
+					}
 				}
 			}
 		}
@@ -672,7 +682,11 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 
 			respBytes, err := json.Marshal(map[string]any{"meta": metaObj})
 			if err == nil {
-				s.setCache(cacheKey, respBytes, 6*time.Hour)
+				cacheTTL := 6 * time.Hour
+				if mtype == "series" && len(details.Episodes) == 0 {
+					cacheTTL = 30 * time.Second
+				}
+				s.setCache(cacheKey, respBytes, cacheTTL)
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.Header().Set("Access-Control-Allow-Origin", "*")
 				w.WriteHeader(http.StatusOK)
@@ -763,7 +777,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 		targetID := cleanID
 		targetTitle := "Stream"
 		if season > 0 && episode > 0 {
-			for _, provKey := range []string{defaultProv, "desktop_pv", "desktop_nf", "desktop_hs", "desktop_dp"} {
+			for _, provKey := range []string{defaultProv, "desktop_hs", "desktop_pv", "desktop_nf", "desktop_dp", "hs", "pv", "nf"} {
 				prov := s.providers[provKey]
 				if prov == nil {
 					continue
@@ -784,8 +798,8 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
-			// Movie: verify which provider actually hosts this movie ID
-			for _, provKey := range []string{defaultProv, "desktop_hs", "desktop_dp", "desktop_pv", "desktop_nf"} {
+			// Movie or unspecified episode: verify provider and check if it's actually a series
+			for _, provKey := range []string{defaultProv, "desktop_hs", "desktop_dp", "desktop_pv", "desktop_nf", "hs", "pv", "nf"} {
 				prov := s.providers[provKey]
 				if prov == nil {
 					continue
@@ -794,6 +808,11 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 				if err == nil && details != nil && details.Title != "" && details.Title != cleanID {
 					defaultProv = provKey
 					targetTitle = details.Title
+					if len(details.Episodes) > 0 {
+						// Fallback for series requested without explicit S:E - default to S1E1
+						targetID = details.Episodes[0].ID
+						targetTitle = fmt.Sprintf("%s S%dE%d", details.Title, details.Episodes[0].Season, details.Episodes[0].Episode)
+					}
 					break
 				}
 			}
