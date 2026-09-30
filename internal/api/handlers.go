@@ -13,6 +13,7 @@ import (
 
 	"cncverse-service/internal/client"
 	"cncverse-service/internal/core"
+	"cncverse-service/internal/meta"
 	"cncverse-service/internal/provider"
 )
 
@@ -25,6 +26,7 @@ type Server struct {
 	cache        map[string]cacheEntry
 	hlsMasterMu  sync.Mutex
 	originSecret string
+	tmdb         *meta.TMDBClient
 }
 
 type cacheEntry struct {
@@ -49,6 +51,12 @@ func NewServer(
 
 func (s *Server) SetOriginSecret(secret string) {
 	s.originSecret = secret
+}
+
+func (s *Server) SetTMDBKey(key string) {
+	if key != "" {
+		s.tmdb = meta.NewTMDBClient(key)
+	}
 }
 
 func (s *Server) getCache(key string) (any, bool) {
@@ -651,6 +659,8 @@ func (s *Server) SetupRoutes() http.Handler {
 	mux.HandleFunc("/meta/", s.HandleStremioMeta)
 	mux.HandleFunc("/stream/", s.HandleStremioStream)
 	mux.HandleFunc("/subtitles/", s.HandleStremioSubtitles)
+	mux.HandleFunc("/collections.json", s.HandleNuvioCollections)
+	mux.HandleFunc("/nuvio/collections.json", s.HandleNuvioCollections)
 	mux.HandleFunc("/v1/telemetry", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			s.HandleIngestTelemetry(w, r)

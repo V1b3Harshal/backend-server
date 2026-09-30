@@ -32,6 +32,7 @@ type StremioCatalog struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	ExtraSupported []string `json:"extraSupported,omitempty"`
+	Genres         []string `json:"genres,omitempty"`
 }
 
 type StremioStream struct {
@@ -47,12 +48,16 @@ type StremioStreamsResponse struct {
 }
 
 type StremioMeta struct {
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	Name        string `json:"name"`
-	Poster      string `json:"poster,omitempty"`
-	Description string `json:"description,omitempty"`
-	Year        string `json:"year,omitempty"`
+	ID          string   `json:"id"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Poster      string   `json:"poster,omitempty"`
+	Background  string   `json:"background,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Year        string   `json:"year,omitempty"`
+	ReleaseInfo string   `json:"releaseInfo,omitempty"`
+	IMDbRating  string   `json:"imdbRating,omitempty"`
+	Genres      []string `json:"genres,omitempty"`
 }
 
 type StremioCatalogResponse struct {
@@ -73,24 +78,53 @@ type StremioSubtitlesResponse struct {
 func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 	manifest := StremioManifest{
 		ID:          "xyz.hprime.stream",
-		Version:     "2.1.0",
+		Version:     "2.2.0",
 		Name:        "HPrime Stream Hub",
 		Description: "Ultra-fast global streaming with Bunny CDN edge acceleration, Cinemeta IMDb integration, and curated provider catalogs.",
 		Resources:   []string{"catalog", "meta", "stream", "subtitles"},
 		Types:       []string{"movie", "series"},
 		Catalogs: []StremioCatalog{
+			// 1. Cinemeta Global Discoveries (infinite scroll + genres)
 			{
 				Type:           "movie",
 				ID:             "top",
 				Name:           "Popular Movies",
 				ExtraSupported: []string{"search", "genre", "skip"},
+				Genres:         []string{"Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western"},
 			},
 			{
 				Type:           "series",
 				ID:             "top",
 				Name:           "Popular Series",
 				ExtraSupported: []string{"search", "genre", "skip"},
+				Genres:         []string{"Action & Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Kids", "Mystery", "Reality", "Sci-Fi & Fantasy", "War & Politics", "Western"},
 			},
+			{
+				Type:           "movie",
+				ID:             "year",
+				Name:           "New Movies",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "year",
+				Name:           "New Series",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "imdbRating",
+				Name:           "Top Rated Movies",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "imdbRating",
+				Name:           "Top Rated Series",
+				ExtraSupported: []string{"search", "genre", "skip"},
+			},
+
+			// 2. Direct Mirror Streaming Hubs
 			{
 				Type:           "movie",
 				ID:             "netflix",
@@ -127,29 +161,43 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Name:           "Hotstar & Disney Series",
 				ExtraSupported: []string{"search", "skip"},
 			},
+
+			// 3. High-Demand Curated Categories
 			{
 				Type:           "movie",
-				ID:             "year",
-				Name:           "New Movies",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ID:             "bollywood",
+				Name:           "Bollywood & Hindi Cinema",
+				ExtraSupported: []string{"search", "skip"},
 			},
 			{
 				Type:           "series",
-				ID:             "year",
-				Name:           "New Series",
-				ExtraSupported: []string{"search", "genre", "skip"},
-			},
-			{
-				Type:           "movie",
-				ID:             "imdbRating",
-				Name:           "Top Rated Movies",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ID:             "bollywood",
+				Name:           "Indian & Desi Series",
+				ExtraSupported: []string{"search", "skip"},
 			},
 			{
 				Type:           "series",
-				ID:             "imdbRating",
-				Name:           "Top Rated Series",
-				ExtraSupported: []string{"search", "genre", "skip"},
+				ID:             "korean",
+				Name:           "K-Drama & Asian Wave",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "korean",
+				Name:           "Korean & Asian Movies",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "action",
+				Name:           "Action & Sci-Fi Universe",
+				ExtraSupported: []string{"search", "skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "anime",
+				Name:           "Anime & Animation",
+				ExtraSupported: []string{"search", "skip"},
 			},
 		},
 		IDPrefixes: []string{"tt", "cnc_"},
@@ -334,7 +382,102 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Standard Cinemeta catalogs (top, year, imdbRating)
+	// 2. Curated Genre & Regional Hubs (bollywood, korean, anime, action)
+	switch catalogID {
+	case "bollywood":
+		if s.tmdb != nil && s.tmdb.HasKey() {
+			metas, err := s.tmdb.Discover(ctx, mtype, "with_original_language=hi&sort_by=popularity.desc", 1)
+			if err == nil && len(metas) > 0 {
+				var resMetas []StremioMeta
+				for _, m := range metas {
+					resMetas = append(resMetas, mapToStremioMeta(m))
+				}
+				resp := StremioCatalogResponse{Metas: resMetas}
+				s.setCache(cacheKey, resp, 2*time.Hour)
+				jsonResponse(w, http.StatusOK, resp)
+				return
+			}
+		}
+		bMetas := s.getCuratedBollywoodMetas(mtype)
+		if len(bMetas) > 0 {
+			resp := StremioCatalogResponse{Metas: bMetas}
+			s.setCache(cacheKey, resp, 2*time.Hour)
+			jsonResponse(w, http.StatusOK, resp)
+			return
+		}
+
+	case "korean":
+		if s.tmdb != nil && s.tmdb.HasKey() {
+			metas, err := s.tmdb.Discover(ctx, mtype, "with_original_language=ko&sort_by=popularity.desc", 1)
+			if err == nil && len(metas) > 0 {
+				var resMetas []StremioMeta
+				for _, m := range metas {
+					resMetas = append(resMetas, mapToStremioMeta(m))
+				}
+				resp := StremioCatalogResponse{Metas: resMetas}
+				s.setCache(cacheKey, resp, 2*time.Hour)
+				jsonResponse(w, http.StatusOK, resp)
+				return
+			}
+		}
+		kMetas := s.getCuratedKoreanMetas(mtype)
+		if len(kMetas) > 0 {
+			resp := StremioCatalogResponse{Metas: kMetas}
+			s.setCache(cacheKey, resp, 2*time.Hour)
+			jsonResponse(w, http.StatusOK, resp)
+			return
+		}
+
+	case "anime":
+		if s.tmdb != nil && s.tmdb.HasKey() {
+			metas, err := s.tmdb.Discover(ctx, mtype, "with_genres=16&with_original_language=ja&sort_by=popularity.desc", 1)
+			if err == nil && len(metas) > 0 {
+				var resMetas []StremioMeta
+				for _, m := range metas {
+					resMetas = append(resMetas, mapToStremioMeta(m))
+				}
+				resp := StremioCatalogResponse{Metas: resMetas}
+				s.setCache(cacheKey, resp, 2*time.Hour)
+				jsonResponse(w, http.StatusOK, resp)
+				return
+			}
+		}
+		cinemetaURL := fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/genre=Animation.json", mtype)
+		if extra != "" {
+			cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/%s.json", mtype, extra)
+		}
+		if catResp, ok := fetchCinemetaCatalog(ctx, cinemetaURL); ok {
+			s.setCache(cacheKey, catResp, 2*time.Hour)
+			jsonResponse(w, http.StatusOK, catResp)
+			return
+		}
+
+	case "action":
+		if s.tmdb != nil && s.tmdb.HasKey() {
+			metas, err := s.tmdb.Discover(ctx, mtype, "with_genres=28&sort_by=popularity.desc", 1)
+			if err == nil && len(metas) > 0 {
+				var resMetas []StremioMeta
+				for _, m := range metas {
+					resMetas = append(resMetas, mapToStremioMeta(m))
+				}
+				resp := StremioCatalogResponse{Metas: resMetas}
+				s.setCache(cacheKey, resp, 2*time.Hour)
+				jsonResponse(w, http.StatusOK, resp)
+				return
+			}
+		}
+		cinemetaURL := fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/genre=Action.json", mtype)
+		if extra != "" {
+			cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/%s.json", mtype, extra)
+		}
+		if catResp, ok := fetchCinemetaCatalog(ctx, cinemetaURL); ok {
+			s.setCache(cacheKey, catResp, 2*time.Hour)
+			jsonResponse(w, http.StatusOK, catResp)
+			return
+		}
+	}
+
+	// 3. Standard Cinemeta catalogs (top, year, imdbRating)
 	cinemetaCatID := "top"
 	if catalogID == "year" || catalogID == "imdbRating" || catalogID == "top" {
 		cinemetaCatID = catalogID
@@ -428,8 +571,46 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
-	// If IMDb ID, fetch rich meta from Cinemeta
+	// If IMDb ID, fetch rich meta
 	if strings.HasPrefix(id, "tt") {
+		// 1. If TMDB is available, fetch rich metadata (4K backdrop, cast with photos, full season episodes with stills)
+		if s.tmdb != nil && s.tmdb.HasKey() {
+			tmdbID, metaObj, err := s.tmdb.FindByIMDb(ctx, id, mtype)
+			if err == nil && metaObj != nil {
+				castNames, fullCast, dirs, writers := s.tmdb.GetCredits(ctx, tmdbID, mtype)
+				if len(castNames) > 0 {
+					metaObj["cast"] = castNames
+				}
+				if len(fullCast) > 0 {
+					metaObj["credits"] = fullCast
+				}
+				if len(dirs) > 0 {
+					metaObj["director"] = strings.Join(dirs, ", ")
+				}
+				if len(writers) > 0 {
+					metaObj["writer"] = strings.Join(writers, ", ")
+				}
+
+				if mtype == "series" || mtype == "tv" {
+					videos, sErr := s.tmdb.GetSeasonVideos(ctx, tmdbID, 1, id)
+					if sErr == nil && len(videos) > 0 {
+						metaObj["videos"] = videos
+					}
+				}
+
+				respBytes, err := json.Marshal(map[string]any{"meta": metaObj})
+				if err == nil {
+					s.setCache(cacheKey, respBytes, 6*time.Hour)
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Set("Access-Control-Allow-Origin", "*")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(respBytes)
+					return
+				}
+			}
+		}
+
+		// 2. Cinemeta fallback
 		cinemetaURL := fmt.Sprintf("https://v3-cinemeta.strem.io/meta/%s/%s.json", mtype, id)
 		req, err := http.NewRequestWithContext(ctx, "GET", cinemetaURL, nil)
 		if err == nil {
@@ -941,4 +1122,204 @@ func resolveImdbTitle(ctx context.Context, imdbID string, isSeries bool) string 
 		return data.Meta.Name
 	}
 	return ""
+}
+
+func mapToStremioMeta(m map[string]any) StremioMeta {
+	meta := StremioMeta{}
+	if id, ok := m["id"].(string); ok {
+		meta.ID = id
+	}
+	if tp, ok := m["type"].(string); ok {
+		meta.Type = tp
+	}
+	if name, ok := m["name"].(string); ok {
+		meta.Name = name
+	}
+	if poster, ok := m["poster"].(string); ok {
+		meta.Poster = poster
+	}
+	if bg, ok := m["background"].(string); ok {
+		meta.Background = bg
+	}
+	if desc, ok := m["description"].(string); ok {
+		meta.Description = desc
+	}
+	if rel, ok := m["releaseInfo"].(string); ok {
+		meta.ReleaseInfo = rel
+	}
+	if r, ok := m["imdbRating"].(string); ok {
+		meta.IMDbRating = r
+	}
+	return meta
+}
+
+func fetchCinemetaCatalog(ctx context.Context, u string) (StremioCatalogResponse, bool) {
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return StremioCatalogResponse{}, false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return StremioCatalogResponse{}, false
+	}
+	defer resp.Body.Close()
+
+	var catResp StremioCatalogResponse
+	if err := json.NewDecoder(resp.Body).Decode(&catResp); err != nil || len(catResp.Metas) == 0 {
+		return StremioCatalogResponse{}, false
+	}
+	return catResp, true
+}
+
+func (s *Server) getCuratedBollywoodMetas(mtype string) []StremioMeta {
+	if mtype == "movie" {
+		return []StremioMeta{
+			{ID: "tt15354916", Type: "movie", Name: "Jawan", Poster: "https://images.metahub.space/poster/medium/tt15354916/img", ReleaseInfo: "2023", IMDbRating: "7.0"},
+			{ID: "tt12844910", Type: "movie", Name: "Pathaan", Poster: "https://images.metahub.space/poster/medium/tt12844910/img", ReleaseInfo: "2023", IMDbRating: "5.9"},
+			{ID: "tt8178634", Type: "movie", Name: "RRR", Poster: "https://images.metahub.space/poster/medium/tt8178634/img", ReleaseInfo: "2022", IMDbRating: "7.8"},
+			{ID: "tt10954652", Type: "movie", Name: "Animal", Poster: "https://images.metahub.space/poster/medium/tt10954652/img", ReleaseInfo: "2023", IMDbRating: "6.2"},
+			{ID: "tt1684562", Type: "movie", Name: "Dangal", Poster: "https://images.metahub.space/poster/medium/tt1684562/img", ReleaseInfo: "2016", IMDbRating: "8.3"},
+			{ID: "tt1187043", Type: "movie", Name: "3 Idiots", Poster: "https://images.metahub.space/poster/medium/tt1187043/img", ReleaseInfo: "2009", IMDbRating: "8.4"},
+			{ID: "tt6966692", Type: "movie", Name: "K.G.F: Chapter 1", Poster: "https://images.metahub.space/poster/medium/tt6966692/img", ReleaseInfo: "2018", IMDbRating: "8.2"},
+			{ID: "tt7214836", Type: "movie", Name: "K.G.F: Chapter 2", Poster: "https://images.metahub.space/poster/medium/tt7214836/img", ReleaseInfo: "2022", IMDbRating: "8.3"},
+			{ID: "tt2356777", Type: "movie", Name: "Baahubali: The Beginning", Poster: "https://images.metahub.space/poster/medium/tt2356777/img", ReleaseInfo: "2015", IMDbRating: "8.0"},
+			{ID: "tt1517268", Type: "movie", Name: "Barfi!", Poster: "https://images.metahub.space/poster/medium/tt1517268/img", ReleaseInfo: "2012", IMDbRating: "8.1"},
+		}
+	}
+	return []StremioMeta{
+		{ID: "tt8623904", Type: "series", Name: "Sacred Games", Poster: "https://images.metahub.space/poster/medium/tt8623904/img", ReleaseInfo: "2018", IMDbRating: "8.5"},
+		{ID: "tt9432978", Type: "series", Name: "Mirzapur", Poster: "https://images.metahub.space/poster/medium/tt9432978/img", ReleaseInfo: "2018", IMDbRating: "8.5"},
+		{ID: "tt10584350", Type: "series", Name: "The Family Man", Poster: "https://images.metahub.space/poster/medium/tt10584350/img", ReleaseInfo: "2019", IMDbRating: "8.7"},
+		{ID: "tt10707420", Type: "series", Name: "Panchayat", Poster: "https://images.metahub.space/poster/medium/tt10707420/img", ReleaseInfo: "2020", IMDbRating: "8.9"},
+		{ID: "tt13136362", Type: "series", Name: "Scam 1992: The Harshad Mehta Story", Poster: "https://images.metahub.space/poster/medium/tt13136362/img", ReleaseInfo: "2020", IMDbRating: "9.3"},
+	}
+}
+
+func (s *Server) getCuratedKoreanMetas(mtype string) []StremioMeta {
+	if mtype == "movie" {
+		return []StremioMeta{
+			{ID: "tt6751668", Type: "movie", Name: "Parasite", Poster: "https://images.metahub.space/poster/medium/tt6751668/img", ReleaseInfo: "2019", IMDbRating: "8.5"},
+			{ID: "tt5700672", Type: "movie", Name: "Train to Busan", Poster: "https://images.metahub.space/poster/medium/tt5700672/img", ReleaseInfo: "2016", IMDbRating: "7.6"},
+			{ID: "tt4015500", Type: "movie", Name: "The Handmaiden", Poster: "https://images.metahub.space/poster/medium/tt4015500/img", ReleaseInfo: "2016", IMDbRating: "8.1"},
+			{ID: "tt0364569", Type: "movie", Name: "Oldboy", Poster: "https://images.metahub.space/poster/medium/tt0364569/img", ReleaseInfo: "2003", IMDbRating: "8.3"},
+			{ID: "tt11905962", Type: "movie", Name: "The Roundup", Poster: "https://images.metahub.space/poster/medium/tt11905962/img", ReleaseInfo: "2022", IMDbRating: "7.0"},
+		}
+	}
+	return []StremioMeta{
+		{ID: "tt10919420", Type: "series", Name: "Squid Game", Poster: "https://images.metahub.space/poster/medium/tt10919420/img", ReleaseInfo: "2021", IMDbRating: "8.0"},
+		{ID: "tt10850932", Type: "series", Name: "All of Us Are Dead", Poster: "https://images.metahub.space/poster/medium/tt10850932/img", ReleaseInfo: "2022", IMDbRating: "7.5"},
+		{ID: "tt11750064", Type: "series", Name: "Crash Landing on You", Poster: "https://images.metahub.space/poster/medium/tt11750064/img", ReleaseInfo: "2019", IMDbRating: "8.7"},
+		{ID: "tt12439572", Type: "series", Name: "Vincenzo", Poster: "https://images.metahub.space/poster/medium/tt12439572/img", ReleaseInfo: "2021", IMDbRating: "8.4"},
+		{ID: "tt13004592", Type: "series", Name: "The Glory", Poster: "https://images.metahub.space/poster/medium/tt13004592/img", ReleaseInfo: "2022", IMDbRating: "8.1"},
+		{ID: "tt12439564", Type: "series", Name: "Sweet Home", Poster: "https://images.metahub.space/poster/medium/tt12439564/img", ReleaseInfo: "2020", IMDbRating: "7.3"},
+	}
+}
+
+// HandleNuvioCollections serves /collections.json and /nuvio/collections.json
+func (s *Server) HandleNuvioCollections(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+
+	addonID := "xyz.hprime.cncverse"
+
+	collections := []map[string]any{
+		{
+			"id":               "collection-hprime-streaming",
+			"title":            "Streaming Services",
+			"pinToTop":         true,
+			"showAllTab":       true,
+			"focusGlowEnabled": true,
+			"viewMode":         "FOLLOW_LAYOUT",
+			"folders": []map[string]any{
+				{
+					"id":            "folder-netflix",
+					"title":         "Netflix",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://nuvioapp.space/uploads/covers/0696cf9a-3612-4d9b-bb65-72c6c5a060ba.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "netflix", "type": "movie"},
+						{"addonId": addonID, "catalogId": "netflix", "type": "series"},
+					},
+				},
+				{
+					"id":            "folder-prime",
+					"title":         "Prime Video",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://media1.tenor.com/m/T7L_NCdPIvAAAAAC/prime-video.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "prime", "type": "movie"},
+						{"addonId": addonID, "catalogId": "prime", "type": "series"},
+					},
+				},
+				{
+					"id":            "folder-disney",
+					"title":         "Disney+ Hotstar",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://nuvioapp.space/uploads/covers/d18e4e34-ec05-4cee-87d0-586cd83779d9.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "hotstar", "type": "movie"},
+						{"addonId": addonID, "catalogId": "hotstar", "type": "series"},
+					},
+				},
+			},
+		},
+		{
+			"id":               "collection-hprime-curated",
+			"title":            "Curated Hubs",
+			"pinToTop":         false,
+			"showAllTab":       true,
+			"focusGlowEnabled": true,
+			"viewMode":         "FOLLOW_LAYOUT",
+			"folders": []map[string]any{
+				{
+					"id":            "folder-anime",
+					"title":         "Anime Universe",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://media1.tenor.com/m/v26a31c5r1wAAAAC/anime-aesthetic.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "anime", "type": "movie"},
+						{"addonId": addonID, "catalogId": "anime", "type": "series"},
+					},
+				},
+				{
+					"id":            "folder-bollywood",
+					"title":         "Bollywood Cinema",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://media1.tenor.com/m/o6o2gK8d578AAAAC/bollywood.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "bollywood", "type": "movie"},
+						{"addonId": addonID, "catalogId": "bollywood", "type": "series"},
+					},
+				},
+				{
+					"id":            "folder-korean",
+					"title":         "K-Drama World",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://media1.tenor.com/m/kS5T24j2YioAAAAC/kdrama.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "korean", "type": "movie"},
+						{"addonId": addonID, "catalogId": "korean", "type": "series"},
+					},
+				},
+				{
+					"id":            "folder-action",
+					"title":         "Action Blockbusters",
+					"tileShape":     "LANDSCAPE",
+					"coverImageUrl": "https://media1.tenor.com/m/f2eYmB9Yj-AAAAAC/action.gif",
+					"catalogSources": []map[string]string{
+						{"addonId": addonID, "catalogId": "action", "type": "movie"},
+						{"addonId": addonID, "catalogId": "action", "type": "series"},
+					},
+				},
+			},
+		},
+	}
+
+	_ = json.NewEncoder(w).Encode(collections)
 }

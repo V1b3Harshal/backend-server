@@ -40,6 +40,8 @@ export interface StremioCatalogDefinition {
   type: string;
   id: string;
   name: string;
+  extraSupported?: string[];
+  genres?: string[];
   extra?: Array<{
     name: string;
     isRequired?: boolean;

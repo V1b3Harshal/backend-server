@@ -13,6 +13,7 @@ type Config struct {
 	WebshareTokens []string
 	DebugUpstream  bool
 	OriginSecret   string
+	TMDBKey        string
 }
 
 func Load() *Config {
@@ -62,6 +63,11 @@ func Load() *Config {
 		originSecret = os.Getenv("ORIGIN_SECRET")
 	}
 
+	tmdbKey := os.Getenv("TMDB_KEY")
+	if tmdbKey == "" {
+		tmdbKey = os.Getenv("TMDB_API_KEY")
+	}
+
 	return &Config{
 		Port:           port,
 		MainURL:        mainURL,
@@ -70,5 +76,6 @@ func Load() *Config {
 		WebshareTokens: tokens,
 		DebugUpstream:  debugUpstream,
 		OriginSecret:   originSecret,
+		TMDBKey:        tmdbKey,
 	}
 }

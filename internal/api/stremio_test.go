@@ -56,4 +56,39 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 	if catW.Code != http.StatusOK {
 		t.Fatalf("catalog endpoint failed with status %d", catW.Code)
 	}
+
+	// 3. Test Curated Bollywood & Korean Fallbacks
+	bwReq := httptest.NewRequest("GET", "/catalog/movie/bollywood.json", nil)
+	bwW := httptest.NewRecorder()
+	s.HandleStremioCatalog(bwW, bwReq)
+	if bwW.Code != http.StatusOK {
+		t.Fatalf("bollywood catalog failed with status %d", bwW.Code)
+	}
+	var bwResp StremioCatalogResponse
+	if err := json.Unmarshal(bwW.Body.Bytes(), &bwResp); err != nil || len(bwResp.Metas) == 0 {
+		t.Fatalf("expected bollywood metas to be populated, got: %v", bwResp.Metas)
+	}
+
+	krReq := httptest.NewRequest("GET", "/catalog/series/korean.json", nil)
+	krW := httptest.NewRecorder()
+	s.HandleStremioCatalog(krW, krReq)
+	if krW.Code != http.StatusOK {
+		t.Fatalf("korean series catalog failed with status %d", krW.Code)
+	}
+	var krResp StremioCatalogResponse
+	if err := json.Unmarshal(krW.Body.Bytes(), &krResp); err != nil || len(krResp.Metas) == 0 {
+		t.Fatalf("expected korean metas to be populated, got: %v", krResp.Metas)
+	}
+
+	// 4. Test Nuvio Collections
+	colReq := httptest.NewRequest("GET", "/collections.json", nil)
+	colW := httptest.NewRecorder()
+	s.HandleNuvioCollections(colW, colReq)
+	if colW.Code != http.StatusOK {
+		t.Fatalf("collections endpoint failed with status %d", colW.Code)
+	}
+	var cols []map[string]any
+	if err := json.Unmarshal(colW.Body.Bytes(), &cols); err != nil || len(cols) == 0 {
+		t.Fatalf("expected collections to be valid array, got error: %v", err)
+	}
 }

@@ -6,8 +6,8 @@ import { maskAndAccelerateStreams } from '../services/bunnyRelay';
 export const stremioRouter = new Hono<{ Bindings: Bindings }>();
 
 const MANIFEST: StremioManifest = {
-  id: 'xyz.hprime.stream',
-  version: '2.1.0',
+  id: 'xyz.hprime.cncverse',
+  version: '2.2.0',
   name: 'HPrime Stream Hub',
   description: 'Ultra-fast global streaming with Bunny CDN edge acceleration, Cinemeta IMDb integration, and curated provider catalogs.',
   resources: ['catalog', 'meta', 'stream', 'subtitles'],
@@ -21,6 +21,14 @@ const MANIFEST: StremioManifest = {
     { type: 'series', id: 'prime', name: 'Prime Video Series', extraSupported: ['search', 'skip'] },
     { type: 'movie', id: 'hotstar', name: 'Hotstar & Disney Movies', extraSupported: ['search', 'skip'] },
     { type: 'series', id: 'hotstar', name: 'Hotstar & Disney Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'anime', name: 'Anime Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'anime', name: 'Anime Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'bollywood', name: 'Bollywood Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'bollywood', name: 'Bollywood Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'korean', name: 'K-Drama Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'korean', name: 'K-Drama Series', extraSupported: ['search', 'skip'] },
+    { type: 'movie', id: 'action', name: 'Action Movies', extraSupported: ['search', 'skip'] },
+    { type: 'series', id: 'action', name: 'Action Series', extraSupported: ['search', 'skip'] },
     { type: 'movie', id: 'year', name: 'New Movies', extraSupported: ['search', 'genre', 'skip'] },
     { type: 'series', id: 'year', name: 'New Series', extraSupported: ['search', 'genre', 'skip'] },
     { type: 'movie', id: 'imdbRating', name: 'Top Rated Movies', extraSupported: ['search', 'genre', 'skip'] },
@@ -149,7 +157,7 @@ stremioRouter.get('/catalog/:type/:id', async (c) => {
 
 /**
  * GET /meta/:type/:id
- * Stremio metadata endpoint (Cinemeta resolver with IMDb tt... IDs, fallback to Origin)
+ * Stremio metadata endpoint (Origin TMDB enrichment first, fallback to Cinemeta)
  */
 stremioRouter.get('/meta/:type/:id', async (c) => {
   const type = c.req.param('type');
@@ -172,6 +180,26 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
     }
   }
 
+  // 1. First attempt enriched metadata from Origin backend (TMDB backdrops, trailers, cast, stills)
+  try {
+    const res = await origin.fetchOrigin(`/meta/${type}/${id}.json`, { method: 'GET' });
+    if (res.ok) {
+      const bodyText = await res.text();
+      if (c.env.CACHE) {
+        c.executionCtx?.waitUntil(
+          c.env.CACHE.put(cacheKey, bodyText, { expirationTtl: 21600 })
+        );
+      }
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=21600');
+      return c.newResponse(bodyText, 200);
+    }
+  } catch (err) {
+    console.warn('Origin meta fetch error, trying Cinemeta fallback:', err);
+  }
+
+  // 2. Fallback to Cinemeta if origin failed or unavailable
   if (id.startsWith('tt')) {
     try {
       const cinemetaUrl = `https://v3-cinemeta.strem.io/meta/${type}/${id}.json`;
@@ -194,38 +222,11 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
         return c.newResponse(bodyText, 200);
       }
     } catch (err) {
-      console.warn('Cinemeta meta fetch error:', err);
+      console.warn('Cinemeta meta fallback error:', err);
     }
   }
 
-  // Non-IMDb (e.g. cnc_...) or Cinemeta fallback: fetch from origin Go server
-  try {
-    const res = await origin.fetchOrigin(`/meta/${type}/${id}.json`, { method: 'GET' });
-    if (res.ok) {
-      const bodyText = await res.text();
-      if (c.env.CACHE) {
-        c.executionCtx?.waitUntil(
-          c.env.CACHE.put(cacheKey, bodyText, { expirationTtl: 21600 })
-        );
-      }
-      c.header('Content-Type', 'application/json; charset=utf-8');
-      c.header('Access-Control-Allow-Origin', '*');
-      c.header('Cache-Control', 'public, max-age=21600');
-      return c.newResponse(bodyText, 200);
-    }
-  } catch (err) {
-    console.warn('Origin meta fetch error:', err);
-  }
-
-  return c.json({
-    meta: {
-      id,
-      type,
-      name: id,
-      poster: `https://images.metahub.space/poster/medium/${id}/img`,
-      background: `https://images.metahub.space/background/medium/${id}/img`,
-    },
-  });
+  return c.json({ meta: null }, 404);
 });
 
 /**
@@ -299,3 +300,125 @@ stremioRouter.get('/subtitles/:type/:id', async (c) => {
   const subs = await origin.getSubtitles(type, id);
   return c.json(subs);
 });
+
+/**
+ * GET /collections.json and /nuvio/collections.json
+ * Nuvio home collections protocol
+ */
+const handleCollections = async (c: any) => {
+  const origin = new OriginClient(c.env);
+  try {
+    const res = await origin.fetchOrigin('/collections.json', { method: 'GET' });
+    if (res.ok) {
+      const bodyText = await res.text();
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=3600');
+      return c.newResponse(bodyText, 200);
+    }
+  } catch (err) {
+    console.warn('Origin collections fetch error, using fallback:', err);
+  }
+
+  const addonId = 'xyz.hprime.cncverse';
+  const fallbackCollections = [
+    {
+      id: 'collection-hprime-streaming',
+      title: 'Streaming Services',
+      pinToTop: true,
+      showAllTab: true,
+      focusGlowEnabled: true,
+      viewMode: 'FOLLOW_LAYOUT',
+      folders: [
+        {
+          id: 'folder-netflix',
+          title: 'Netflix',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://nuvioapp.space/uploads/covers/0696cf9a-3612-4d9b-bb65-72c6c5a060ba.gif',
+          catalogSources: [
+            { addonId, catalogId: 'netflix', type: 'movie' },
+            { addonId, catalogId: 'netflix', type: 'series' },
+          ],
+        },
+        {
+          id: 'folder-prime',
+          title: 'Prime Video',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://media1.tenor.com/m/T7L_NCdPIvAAAAAC/prime-video.gif',
+          catalogSources: [
+            { addonId, catalogId: 'prime', type: 'movie' },
+            { addonId, catalogId: 'prime', type: 'series' },
+          ],
+        },
+        {
+          id: 'folder-disney',
+          title: 'Disney+ Hotstar',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://nuvioapp.space/uploads/covers/d18e4e34-ec05-4cee-87d0-586cd83779d9.gif',
+          catalogSources: [
+            { addonId, catalogId: 'hotstar', type: 'movie' },
+            { addonId, catalogId: 'hotstar', type: 'series' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'collection-hprime-curated',
+      title: 'Curated Hubs',
+      pinToTop: false,
+      showAllTab: true,
+      focusGlowEnabled: true,
+      viewMode: 'FOLLOW_LAYOUT',
+      folders: [
+        {
+          id: 'folder-anime',
+          title: 'Anime Universe',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://media1.tenor.com/m/v26a31c5r1wAAAAC/anime-aesthetic.gif',
+          catalogSources: [
+            { addonId, catalogId: 'anime', type: 'movie' },
+            { addonId, catalogId: 'anime', type: 'series' },
+          ],
+        },
+        {
+          id: 'folder-bollywood',
+          title: 'Bollywood Cinema',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://media1.tenor.com/m/o6o2gK8d578AAAAC/bollywood.gif',
+          catalogSources: [
+            { addonId, catalogId: 'bollywood', type: 'movie' },
+            { addonId, catalogId: 'bollywood', type: 'series' },
+          ],
+        },
+        {
+          id: 'folder-korean',
+          title: 'K-Drama World',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://media1.tenor.com/m/kS5T24j2YioAAAAC/kdrama.gif',
+          catalogSources: [
+            { addonId, catalogId: 'korean', type: 'movie' },
+            { addonId, catalogId: 'korean', type: 'series' },
+          ],
+        },
+        {
+          id: 'folder-action',
+          title: 'Action Blockbusters',
+          tileShape: 'LANDSCAPE',
+          coverImageUrl: 'https://media1.tenor.com/m/f2eYmB9Yj-AAAAAC/action.gif',
+          catalogSources: [
+            { addonId, catalogId: 'action', type: 'movie' },
+            { addonId, catalogId: 'action', type: 'series' },
+          ],
+        },
+      ],
+    },
+  ];
+
+  c.header('Content-Type', 'application/json; charset=utf-8');
+  c.header('Access-Control-Allow-Origin', '*');
+  c.header('Cache-Control', 'public, max-age=3600');
+  return c.json(fallbackCollections);
+};
+
+stremioRouter.get('/collections.json', handleCollections);
+stremioRouter.get('/nuvio/collections.json', handleCollections);

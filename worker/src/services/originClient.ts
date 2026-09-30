@@ -56,8 +56,8 @@ export class OriginClient {
   /**
    * Fetches catalog metadata from origin Go service
    */
-  async getCatalog(type: string, id: string): Promise<StremioCatalogResponse> {
-    const path = `/catalog/${type}/${id}.json`;
+  async getCatalog(type: string, id: string, extra?: string): Promise<StremioCatalogResponse> {
+    const path = extra ? `/catalog/${type}/${id}/${extra}.json` : `/catalog/${type}/${id}.json`;
     const res = await this.fetchOrigin(path, { method: 'GET' });
 
     if (!res.ok) {

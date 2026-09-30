@@ -125,6 +125,9 @@ func main() {
 	if cfg.OriginSecret != "" {
 		server.SetOriginSecret(cfg.OriginSecret)
 	}
+	if cfg.TMDBKey != "" {
+		server.SetTMDBKey(cfg.TMDBKey)
+	}
 	httpHandler := server.SetupRoutes()
 
 	httpServer := &http.Server{
