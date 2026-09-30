@@ -1,11 +1,9 @@
 package client
 
 import (
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
-	"net/url"
 	"sync"
 	"time"
 )
@@ -21,17 +19,12 @@ type HttpClient struct {
 }
 
 func NewHttpClient(proxies []string) *HttpClient {
-	tlsConfig := &tls.Config{InsecureSkipVerify: false}
-	directTransport := &http.Transport{
-		TLSClientConfig:     tlsConfig,
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 20,
-		IdleConnTimeout:     90 * time.Second,
-	}
+	directTransport, _ := NewOptimizedTransport("")
 	directClient := &http.Client{
 		Transport: directTransport,
 		Timeout:   30 * time.Second,
 	}
+
 	directPinned, _ := newPinnedSession("")
 
 	pool := make(map[string]*PinnedSession)
@@ -154,25 +147,8 @@ func (c *HttpClient) CreateStickySession() *http.Client {
 	jar, _ := cookiejar.New(nil)
 	pu := ps.Proxy()
 
-	tlsConfig := &tls.Config{InsecureSkipVerify: false}
-	var transport *http.Transport
-	if pu != "" {
-		parsed, _ := url.Parse(pu)
-		transport = &http.Transport{
-			Proxy:               http.ProxyURL(parsed),
-			TLSClientConfig:    tlsConfig,
-			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout:     60 * time.Second,
-		}
-	} else {
-		transport = &http.Transport{
-			TLSClientConfig:     tlsConfig,
-			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout:     60 * time.Second,
-		}
-	}
+	transport, _ := NewOptimizedTransport(pu)
+
 	return &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,

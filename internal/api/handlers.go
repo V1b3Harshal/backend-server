@@ -27,6 +27,7 @@ type Server struct {
 	hlsMasterMu  sync.Mutex
 	originSecret string
 	tmdb         *meta.TMDBClient
+	stopPruner   chan struct{}
 }
 
 type cacheEntry struct {
@@ -34,18 +35,59 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+const maxCacheEntries = 10000
+
 func NewServer(
 	providers map[string]provider.Provider,
 	sessionMgr *client.SessionManager,
 	resolver *client.DomainResolver,
 	mainURL string,
 ) *Server {
-	return &Server{
-		providers:  providers,
-		sessionMgr: sessionMgr,
-		resolver:   resolver,
-		mainURL:    mainURL,
-		cache:      make(map[string]cacheEntry),
+	s := &Server{
+		providers:   providers,
+		sessionMgr:  sessionMgr,
+		resolver:    resolver,
+		mainURL:     mainURL,
+		cache:       make(map[string]cacheEntry),
+		stopPruner:  make(chan struct{}),
+	}
+	s.startCachePruner(5 * time.Minute)
+	return s
+}
+
+func (s *Server) Close() {
+	if s.stopPruner != nil {
+		select {
+		case <-s.stopPruner:
+		default:
+			close(s.stopPruner)
+		}
+	}
+}
+
+func (s *Server) startCachePruner(interval time.Duration) {
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				s.pruneCache()
+			case <-s.stopPruner:
+				return
+			}
+		}
+	}()
+}
+
+func (s *Server) pruneCache() {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	now := time.Now()
+	for k, entry := range s.cache {
+		if now.After(entry.expiresAt) {
+			delete(s.cache, k)
+		}
 	}
 }
 
@@ -72,6 +114,28 @@ func (s *Server) getCache(key string) (any, bool) {
 func (s *Server) setCache(key string, val any, ttl time.Duration) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+
+	// If at cap, aggressively prune expired items
+	if len(s.cache) >= maxCacheEntries {
+		now := time.Now()
+		for k, entry := range s.cache {
+			if now.After(entry.expiresAt) {
+				delete(s.cache, k)
+			}
+		}
+		// If still at cap, evict 10% of entries to keep memory strictly bounded
+		if len(s.cache) >= maxCacheEntries {
+			count := 0
+			for k := range s.cache {
+				delete(s.cache, k)
+				count++
+				if count >= maxCacheEntries/10 {
+					break
+				}
+			}
+		}
+	}
+
 	s.cache[key] = cacheEntry{
 		val:       val,
 		expiresAt: time.Now().Add(ttl),

@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -24,30 +25,44 @@ type PinnedSession struct {
 	primedOtts map[string]bool
 }
 
-func newPinnedSession(proxyURLStr string) (*PinnedSession, error) {
-	jar, _ := cookiejar.New(nil)
+// NewOptimizedTransport creates a hardened HTTP transport with TCP keep-alives,
+// connection pooling, HTTP/2 support (for direct connections), and bounded timeouts.
+func NewOptimizedTransport(proxyURLStr string) (*http.Transport, error) {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	tlsConfig := &tls.Config{InsecureSkipVerify: false}
 
-	var transport *http.Transport
+	tr := &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSClientConfig:       tlsConfig,
+		MaxIdleConns:          200,
+		MaxIdleConnsPerHost:   50,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+
 	if proxyURLStr != "" {
 		pu, err := url.Parse(proxyURLStr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy URL %q: %w", proxyURLStr, err)
 		}
-		transport = &http.Transport{
-			Proxy:               http.ProxyURL(pu),
-			TLSClientConfig:    tlsConfig,
-			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout:     90 * time.Second,
-		}
+		tr.Proxy = http.ProxyURL(pu)
 	} else {
-		transport = &http.Transport{
-			TLSClientConfig:     tlsConfig,
-			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout:     90 * time.Second,
-		}
+		tr.ForceAttemptHTTP2 = true
+	}
+
+	return tr, nil
+}
+
+func newPinnedSession(proxyURLStr string) (*PinnedSession, error) {
+	jar, _ := cookiejar.New(nil)
+	transport, err := NewOptimizedTransport(proxyURLStr)
+	if err != nil {
+		return nil, err
 	}
 
 	return &PinnedSession{

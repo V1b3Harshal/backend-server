@@ -829,54 +829,83 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Search upstream for matching title across providers
-		for _, provKey := range []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"} {
-			prov := s.providers[provKey]
+		// Search upstream for matching title across providers concurrently
+		provKeys := []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"}
+		type provResult struct {
+			provKey string
+			streams []StremioStream
+		}
+		resChan := make(chan provResult, len(provKeys))
+		var provWg sync.WaitGroup
+
+		for _, pk := range provKeys {
+			prov := s.providers[pk]
 			if prov == nil {
 				continue
 			}
-			items, err := prov.Search(ctx, titleName)
-			if err != nil || len(items) == 0 {
-				continue
-			}
+			provWg.Add(1)
+			go func(key string, p provider.Provider) {
+				defer provWg.Done()
+				subCtx, subCancel := context.WithTimeout(ctx, 12*time.Second)
+				defer subCancel()
 
-			if mtype == "movie" {
-				for _, item := range items {
-					strms := s.buildStremioStreamsForID(ctx, selfBase, item.ID, item.Title, provKey)
-					if len(strms) > 0 {
-						streams = append(streams, strms...)
-						break
-					}
+				items, err := p.Search(subCtx, titleName)
+				if err != nil || len(items) == 0 {
+					return
 				}
-				if len(streams) > 0 {
-					break
-				}
-			} else {
-				// Series: check search result items for the requested season/episode
-				found := false
-				for _, item := range items {
-					details, err := prov.GetDetails(ctx, item.ID)
-					if err != nil || details == nil {
-						continue
-					}
-					for _, ep := range details.Episodes {
-						if ep.Season == season && ep.Episode == episode {
-							epTitle := fmt.Sprintf("%s - S%dE%d", titleName, season, episode)
-							strms := s.buildStremioStreamsForID(ctx, selfBase, ep.ID, epTitle, provKey)
-							if len(strms) > 0 {
-								streams = append(streams, strms...)
-								found = true
-								break
-							}
+
+				var provStreams []StremioStream
+				if mtype == "movie" {
+					for _, item := range items {
+						strms := s.buildStremioStreamsForID(subCtx, selfBase, item.ID, item.Title, key)
+						if len(strms) > 0 {
+							provStreams = append(provStreams, strms...)
+							break
 						}
 					}
-					if found {
-						break
+				} else {
+					// Series: check search result items for requested season/episode
+					for _, item := range items {
+						details, err := p.GetDetails(subCtx, item.ID)
+						if err != nil || details == nil {
+							continue
+						}
+						foundEp := false
+						for _, ep := range details.Episodes {
+							if ep.Season == season && ep.Episode == episode {
+								epTitle := fmt.Sprintf("%s - S%dE%d", titleName, season, episode)
+								strms := s.buildStremioStreamsForID(subCtx, selfBase, ep.ID, epTitle, key)
+								if len(strms) > 0 {
+									provStreams = append(provStreams, strms...)
+									foundEp = true
+									break
+								}
+							}
+						}
+						if foundEp {
+							break
+						}
 					}
 				}
-				if found {
-					break
+
+				if len(provStreams) > 0 {
+					resChan <- provResult{provKey: key, streams: provStreams}
 				}
+			}(pk, prov)
+		}
+
+		provWg.Wait()
+		close(resChan)
+
+		// Collect streams preserving provider priority order (desktop_nf > desktop_pv > desktop_hs > desktop_dp)
+		provMap := make(map[string][]StremioStream)
+		for res := range resChan {
+			provMap[res.provKey] = res.streams
+		}
+
+		for _, pk := range provKeys {
+			if strms, exists := provMap[pk]; exists && len(strms) > 0 {
+				streams = append(streams, strms...)
 			}
 		}
 		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
@@ -1182,21 +1211,26 @@ func (s *Server) getCuratedBollywoodMetas(mtype string) []StremioMeta {
 			{ID: "tt15354916", Type: "movie", Name: "Jawan", Poster: "https://images.metahub.space/poster/medium/tt15354916/img", ReleaseInfo: "2023", IMDbRating: "7.0"},
 			{ID: "tt12844910", Type: "movie", Name: "Pathaan", Poster: "https://images.metahub.space/poster/medium/tt12844910/img", ReleaseInfo: "2023", IMDbRating: "5.9"},
 			{ID: "tt8178634", Type: "movie", Name: "RRR", Poster: "https://images.metahub.space/poster/medium/tt8178634/img", ReleaseInfo: "2022", IMDbRating: "7.8"},
-			{ID: "tt10954652", Type: "movie", Name: "Animal", Poster: "https://images.metahub.space/poster/medium/tt10954652/img", ReleaseInfo: "2023", IMDbRating: "6.2"},
-			{ID: "tt1684562", Type: "movie", Name: "Dangal", Poster: "https://images.metahub.space/poster/medium/tt1684562/img", ReleaseInfo: "2016", IMDbRating: "8.3"},
+			{ID: "tt13751694", Type: "movie", Name: "Animal", Poster: "https://images.metahub.space/poster/medium/tt13751694/img", ReleaseInfo: "2023", IMDbRating: "6.2"},
+			{ID: "tt5074352", Type: "movie", Name: "Dangal", Poster: "https://images.metahub.space/poster/medium/tt5074352/img", ReleaseInfo: "2016", IMDbRating: "8.3"},
 			{ID: "tt1187043", Type: "movie", Name: "3 Idiots", Poster: "https://images.metahub.space/poster/medium/tt1187043/img", ReleaseInfo: "2009", IMDbRating: "8.4"},
-			{ID: "tt6966692", Type: "movie", Name: "K.G.F: Chapter 1", Poster: "https://images.metahub.space/poster/medium/tt6966692/img", ReleaseInfo: "2018", IMDbRating: "8.2"},
-			{ID: "tt7214836", Type: "movie", Name: "K.G.F: Chapter 2", Poster: "https://images.metahub.space/poster/medium/tt7214836/img", ReleaseInfo: "2022", IMDbRating: "8.3"},
-			{ID: "tt2356777", Type: "movie", Name: "Baahubali: The Beginning", Poster: "https://images.metahub.space/poster/medium/tt2356777/img", ReleaseInfo: "2015", IMDbRating: "8.0"},
-			{ID: "tt1517268", Type: "movie", Name: "Barfi!", Poster: "https://images.metahub.space/poster/medium/tt1517268/img", ReleaseInfo: "2012", IMDbRating: "8.1"},
+			{ID: "tt7838252", Type: "movie", Name: "K.G.F: Chapter 1", Poster: "https://images.metahub.space/poster/medium/tt7838252/img", ReleaseInfo: "2018", IMDbRating: "8.2"},
+			{ID: "tt10698680", Type: "movie", Name: "K.G.F: Chapter 2", Poster: "https://images.metahub.space/poster/medium/tt10698680/img", ReleaseInfo: "2022", IMDbRating: "8.3"},
+			{ID: "tt2631186", Type: "movie", Name: "Baahubali: The Beginning", Poster: "https://images.metahub.space/poster/medium/tt2631186/img", ReleaseInfo: "2015", IMDbRating: "8.0"},
+			{ID: "tt2082197", Type: "movie", Name: "Barfi!", Poster: "https://images.metahub.space/poster/medium/tt2082197/img", ReleaseInfo: "2012", IMDbRating: "8.1"},
+			{ID: "tt27510174", Type: "movie", Name: "Stree 2", Poster: "https://images.metahub.space/poster/medium/tt27510174/img", ReleaseInfo: "2024", IMDbRating: "7.1"},
 		}
 	}
 	return []StremioMeta{
-		{ID: "tt8623904", Type: "series", Name: "Sacred Games", Poster: "https://images.metahub.space/poster/medium/tt8623904/img", ReleaseInfo: "2018", IMDbRating: "8.5"},
-		{ID: "tt9432978", Type: "series", Name: "Mirzapur", Poster: "https://images.metahub.space/poster/medium/tt9432978/img", ReleaseInfo: "2018", IMDbRating: "8.5"},
-		{ID: "tt10584350", Type: "series", Name: "The Family Man", Poster: "https://images.metahub.space/poster/medium/tt10584350/img", ReleaseInfo: "2019", IMDbRating: "8.7"},
-		{ID: "tt10707420", Type: "series", Name: "Panchayat", Poster: "https://images.metahub.space/poster/medium/tt10707420/img", ReleaseInfo: "2020", IMDbRating: "8.9"},
-		{ID: "tt13136362", Type: "series", Name: "Scam 1992: The Harshad Mehta Story", Poster: "https://images.metahub.space/poster/medium/tt13136362/img", ReleaseInfo: "2020", IMDbRating: "9.3"},
+		{ID: "tt6077448", Type: "series", Name: "Sacred Games", Poster: "https://images.metahub.space/poster/medium/tt6077448/img", ReleaseInfo: "2018", IMDbRating: "8.5"},
+		{ID: "tt6473300", Type: "series", Name: "Mirzapur", Poster: "https://images.metahub.space/poster/medium/tt6473300/img", ReleaseInfo: "2018", IMDbRating: "8.5"},
+		{ID: "tt9544034", Type: "series", Name: "The Family Man", Poster: "https://images.metahub.space/poster/medium/tt9544034/img", ReleaseInfo: "2019", IMDbRating: "8.7"},
+		{ID: "tt12004706", Type: "series", Name: "Panchayat", Poster: "https://images.metahub.space/poster/medium/tt12004706/img", ReleaseInfo: "2020", IMDbRating: "8.9"},
+		{ID: "tt12392504", Type: "series", Name: "Scam 1992: The Harshad Mehta Story", Poster: "https://images.metahub.space/poster/medium/tt12392504/img", ReleaseInfo: "2020", IMDbRating: "9.3"},
+		{ID: "tt15477488", Type: "series", Name: "Farzi", Poster: "https://images.metahub.space/poster/medium/tt15477488/img", ReleaseInfo: "2023", IMDbRating: "8.4"},
+		{ID: "tt9680440", Type: "series", Name: "Paatal Lok", Poster: "https://images.metahub.space/poster/medium/tt9680440/img", ReleaseInfo: "2020", IMDbRating: "8.1"},
+		{ID: "tt11912196", Type: "series", Name: "Asur", Poster: "https://images.metahub.space/poster/medium/tt11912196/img", ReleaseInfo: "2020", IMDbRating: "8.5"},
+		{ID: "tt9432978", Type: "series", Name: "Kota Factory", Poster: "https://images.metahub.space/poster/medium/tt9432978/img", ReleaseInfo: "2019", IMDbRating: "9.0"},
 	}
 }
 
@@ -1205,18 +1239,21 @@ func (s *Server) getCuratedKoreanMetas(mtype string) []StremioMeta {
 		return []StremioMeta{
 			{ID: "tt6751668", Type: "movie", Name: "Parasite", Poster: "https://images.metahub.space/poster/medium/tt6751668/img", ReleaseInfo: "2019", IMDbRating: "8.5"},
 			{ID: "tt5700672", Type: "movie", Name: "Train to Busan", Poster: "https://images.metahub.space/poster/medium/tt5700672/img", ReleaseInfo: "2016", IMDbRating: "7.6"},
-			{ID: "tt4015500", Type: "movie", Name: "The Handmaiden", Poster: "https://images.metahub.space/poster/medium/tt4015500/img", ReleaseInfo: "2016", IMDbRating: "8.1"},
+			{ID: "tt4016934", Type: "movie", Name: "The Handmaiden", Poster: "https://images.metahub.space/poster/medium/tt4016934/img", ReleaseInfo: "2016", IMDbRating: "8.1"},
 			{ID: "tt0364569", Type: "movie", Name: "Oldboy", Poster: "https://images.metahub.space/poster/medium/tt0364569/img", ReleaseInfo: "2003", IMDbRating: "8.3"},
-			{ID: "tt11905962", Type: "movie", Name: "The Roundup", Poster: "https://images.metahub.space/poster/medium/tt11905962/img", ReleaseInfo: "2022", IMDbRating: "7.0"},
+			{ID: "tt15838850", Type: "movie", Name: "The Roundup", Poster: "https://images.metahub.space/poster/medium/tt15838850/img", ReleaseInfo: "2022", IMDbRating: "7.0"},
 		}
 	}
 	return []StremioMeta{
 		{ID: "tt10919420", Type: "series", Name: "Squid Game", Poster: "https://images.metahub.space/poster/medium/tt10919420/img", ReleaseInfo: "2021", IMDbRating: "8.0"},
-		{ID: "tt10850932", Type: "series", Name: "All of Us Are Dead", Poster: "https://images.metahub.space/poster/medium/tt10850932/img", ReleaseInfo: "2022", IMDbRating: "7.5"},
-		{ID: "tt11750064", Type: "series", Name: "Crash Landing on You", Poster: "https://images.metahub.space/poster/medium/tt11750064/img", ReleaseInfo: "2019", IMDbRating: "8.7"},
-		{ID: "tt12439572", Type: "series", Name: "Vincenzo", Poster: "https://images.metahub.space/poster/medium/tt12439572/img", ReleaseInfo: "2021", IMDbRating: "8.4"},
-		{ID: "tt13004592", Type: "series", Name: "The Glory", Poster: "https://images.metahub.space/poster/medium/tt13004592/img", ReleaseInfo: "2022", IMDbRating: "8.1"},
-		{ID: "tt12439564", Type: "series", Name: "Sweet Home", Poster: "https://images.metahub.space/poster/medium/tt12439564/img", ReleaseInfo: "2020", IMDbRating: "7.3"},
+		{ID: "tt14169960", Type: "series", Name: "All of Us Are Dead", Poster: "https://images.metahub.space/poster/medium/tt14169960/img", ReleaseInfo: "2022", IMDbRating: "7.5"},
+		{ID: "tt10850932", Type: "series", Name: "Crash Landing on You", Poster: "https://images.metahub.space/poster/medium/tt10850932/img", ReleaseInfo: "2019", IMDbRating: "8.7"},
+		{ID: "tt13433812", Type: "series", Name: "Vincenzo", Poster: "https://images.metahub.space/poster/medium/tt13433812/img", ReleaseInfo: "2021", IMDbRating: "8.4"},
+		{ID: "tt21344706", Type: "series", Name: "The Glory", Poster: "https://images.metahub.space/poster/medium/tt21344706/img", ReleaseInfo: "2022", IMDbRating: "8.1"},
+		{ID: "tt11612120", Type: "series", Name: "Sweet Home", Poster: "https://images.metahub.space/poster/medium/tt11612120/img", ReleaseInfo: "2020", IMDbRating: "7.3"},
+		{ID: "tt6611916", Type: "series", Name: "Kingdom", Poster: "https://images.metahub.space/poster/medium/tt6611916/img", ReleaseInfo: "2019", IMDbRating: "8.3"},
+		{ID: "tt11239552", Type: "series", Name: "Itaewon Class", Poster: "https://images.metahub.space/poster/medium/tt11239552/img", ReleaseInfo: "2020", IMDbRating: "8.2"},
+		{ID: "tt29569035", Type: "series", Name: "My Demon", Poster: "https://images.metahub.space/poster/medium/tt29569035/img", ReleaseInfo: "2023", IMDbRating: "7.7"},
 	}
 }
 
