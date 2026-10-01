@@ -569,13 +569,13 @@ func FetchAndRewriteChildPlaylist(
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("child playlist returned HTTP %d for URL %s (body: %s)", resp.StatusCode, variantURL, string(body))
-	}
-
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("child playlist returned HTTP %d for URL %s (body: %s)", resp.StatusCode, variantURL, string(body))
 	}
 
 	bodyStr := string(body)
