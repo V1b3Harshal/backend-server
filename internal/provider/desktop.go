@@ -147,10 +147,13 @@ func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.Medi
 	}
 
 	// Only populate episodes if upstream provides genuine episode items (Series only)
+	seenEpIDs := make(map[string]bool)
 	for _, ep := range post.Episodes {
-		if strings.TrimSpace(ep.ID) == "" {
+		epID := strings.TrimSpace(ep.ID)
+		if epID == "" || seenEpIDs[epID] {
 			continue
 		}
+		seenEpIDs[epID] = true
 		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
 		details.Episodes = append(details.Episodes, core.MediaEpisode{
 			ID:      ep.ID,
@@ -162,16 +165,17 @@ func (p *DesktopProvider) GetDetails(ctx context.Context, id string) (*core.Medi
 	}
 
 	// Fetch additional seasons if available for series
-	if len(post.Season) > 1 {
+	if len(post.Season) > 0 {
 		for _, s := range post.Season {
 			seasonID := s.ID
-			if seasonID != "" && seasonID != id {
-				seasonLabel := s.Season
-				if seasonLabel == "" {
-					seasonLabel = s.Name
-				}
-				p.fetchSeasonEpisodes(ctx, id, post.Title, seasonID, seasonLabel, details, ps, cookieStr)
+			if seasonID == "" {
+				continue
 			}
+			seasonLabel := s.Season
+			if seasonLabel == "" {
+				seasonLabel = s.Name
+			}
+			p.fetchSeasonEpisodes(ctx, id, post.Title, seasonID, seasonLabel, details, ps, cookieStr, seenEpIDs)
 		}
 	}
 
@@ -184,6 +188,7 @@ func (p *DesktopProvider) fetchSeasonEpisodes(
 	details *core.MediaDetails,
 	ps *client.PinnedSession,
 	cookieStr string,
+	seenEpIDs map[string]bool,
 ) {
 	epURL := fmt.Sprintf("%s%s%s&series=%s&t=%d&page=1",
 		p.mainURL, p.epPath, url.QueryEscape(seasonID), url.QueryEscape(showID), CurrentUnixTime())
@@ -217,9 +222,11 @@ func (p *DesktopProvider) fetchSeasonEpisodes(
 	}
 
 	for _, ep := range epData.Episodes {
-		if strings.TrimSpace(ep.ID) == "" {
+		epID := strings.TrimSpace(ep.ID)
+		if epID == "" || seenEpIDs[epID] {
 			continue
 		}
+		seenEpIDs[epID] = true
 		sNum, eNum := ParseEpisodeNumbers(ep.Season, ep.Episode)
 		details.Episodes = append(details.Episodes, core.MediaEpisode{
 			ID:      ep.ID,
