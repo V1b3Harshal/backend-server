@@ -50,27 +50,61 @@ func generateUUIDv4() string {
 }
 
 // Acquire returns an active PinnedSession with an unexpired class-matched cookie.
+// If the selected session fails bypass, it automatically tries other available sessions.
 func (s *SessionManager) Acquire(ctx context.Context) (*PinnedSession, string, error) {
-	ps := s.httpClient.AcquirePinned()
-	if ps.HasValidCookie(15 * time.Hour) {
-		ck, _ := ps.Cookie()
-		return ps, ck, nil
+	allPinned := s.httpClient.AllPinned()
+	if len(allPinned) == 0 {
+		ps := s.httpClient.AcquirePinned()
+		if ps.HasValidCookie(15 * time.Hour) {
+			ck, _ := ps.Cookie()
+			return ps, ck, nil
+		}
+		s.bypassLock.Lock()
+		defer s.bypassLock.Unlock()
+		if ps.HasValidCookie(15 * time.Hour) {
+			ck, _ := ps.Cookie()
+			return ps, ck, nil
+		}
+		cookie, err := s.executeBypass(ctx, ps)
+		if err != nil {
+			return ps, "", err
+		}
+		return ps, cookie, nil
+	}
+
+	// First check if any session already has a valid cookie
+	for _, ps := range allPinned {
+		if ps.HasValidCookie(15 * time.Hour) {
+			ck, _ := ps.Cookie()
+			return ps, ck, nil
+		}
 	}
 
 	s.bypassLock.Lock()
 	defer s.bypassLock.Unlock()
 
-	// Double-check after acquiring lock
-	if ps.HasValidCookie(15 * time.Hour) {
-		ck, _ := ps.Cookie()
-		return ps, ck, nil
+	// Re-check after lock
+	for _, ps := range allPinned {
+		if ps.HasValidCookie(15 * time.Hour) {
+			ck, _ := ps.Cookie()
+			return ps, ck, nil
+		}
 	}
 
-	cookie, err := s.executeBypass(ctx, ps)
-	if err != nil {
-		return ps, "", err
+	// Try acquiring via LRU, and fallback to other proxies if one fails (e.g. proxy bandwidth exhausted)
+	var lastErr error
+	maxAttempts := min(5, len(allPinned))
+	for i := 0; i < maxAttempts; i++ {
+		ps := s.httpClient.AcquirePinned()
+		cookie, err := s.executeBypass(ctx, ps)
+		if err == nil && cookie != "" {
+			return ps, cookie, nil
+		}
+		lastErr = err
+		log.Printf("[Session] Bypass failed on proxy %s: %v. Trying next proxy...", ps.Proxy(), err)
 	}
-	return ps, cookie, nil
+
+	return nil, "", lastErr
 }
 
 // GetCookie satisfies the legacy cookie retrieval interface.

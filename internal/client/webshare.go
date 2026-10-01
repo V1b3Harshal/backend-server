@@ -14,11 +14,10 @@ import (
 
 const WebshareAPIURL = "https://proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size=25"
 
-// DefaultWebshareTokens are the three verified accounts from HRSL-Next
+// DefaultWebshareTokens are verified accounts with active bandwidth
 var DefaultWebshareTokens = []string{
 	"clq112ubhda6pyk73zvbez2re0k7l10sv5jygkgn",
 	"pafwr4muopu4i3uqm50hahag9vgyo01ok480b6ze",
-	"zzgx11frw4x8qrbk0wjolzkk4knqni6x4o2fx53r",
 }
 
 type WebshareProxyResponse struct {
