@@ -27,12 +27,19 @@ type StremioManifest struct {
 	IDPrefixes  []string         `json:"idPrefixes"`
 }
 
+type StremioExtraProperty struct {
+	Name       string   `json:"name"`
+	IsRequired bool     `json:"isRequired,omitempty"`
+	Options    []string `json:"options,omitempty"`
+}
+
 type StremioCatalog struct {
-	Type           string   `json:"type"`
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	ExtraSupported []string `json:"extraSupported,omitempty"`
-	Genres         []string `json:"genres,omitempty"`
+	Type           string                 `json:"type"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	Extra          []StremioExtraProperty `json:"extra,omitempty"`
+	ExtraSupported []string               `json:"extraSupported,omitempty"`
+	Genres         []string               `json:"genres,omitempty"`
 }
 
 type StremioStream struct {
@@ -89,6 +96,7 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "top",
 				Name:           "Popular Movies",
+				Extra:          []StremioExtraProperty{{Name: "search"}, {Name: "genre"}, {Name: "skip"}},
 				ExtraSupported: []string{"search", "genre", "skip"},
 				Genres:         []string{"Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western"},
 			},
@@ -96,6 +104,7 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "series",
 				ID:             "top",
 				Name:           "Popular Series",
+				Extra:          []StremioExtraProperty{{Name: "search"}, {Name: "genre"}, {Name: "skip"}},
 				ExtraSupported: []string{"search", "genre", "skip"},
 				Genres:         []string{"Action & Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Kids", "Mystery", "Reality", "Sci-Fi & Fantasy", "War & Politics", "Western"},
 			},
@@ -103,24 +112,28 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "year",
 				Name:           "New Movies",
+				Extra:          []StremioExtraProperty{{Name: "genre"}, {Name: "skip"}},
 				ExtraSupported: []string{"genre", "skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "year",
 				Name:           "New Series",
+				Extra:          []StremioExtraProperty{{Name: "genre"}, {Name: "skip"}},
 				ExtraSupported: []string{"genre", "skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "imdbRating",
 				Name:           "Top Rated Movies",
+				Extra:          []StremioExtraProperty{{Name: "genre"}, {Name: "skip"}},
 				ExtraSupported: []string{"genre", "skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "imdbRating",
 				Name:           "Top Rated Series",
+				Extra:          []StremioExtraProperty{{Name: "genre"}, {Name: "skip"}},
 				ExtraSupported: []string{"genre", "skip"},
 			},
 
@@ -129,36 +142,42 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "netflix",
 				Name:           "Netflix Movies",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "netflix",
 				Name:           "Netflix Series",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "prime",
 				Name:           "Prime Video Movies",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "prime",
 				Name:           "Prime Video Series",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "hotstar",
 				Name:           "Hotstar & Disney Movies",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "hotstar",
 				Name:           "Hotstar & Disney Series",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 
@@ -167,36 +186,42 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Type:           "movie",
 				ID:             "bollywood",
 				Name:           "Bollywood & Hindi Cinema",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "bollywood",
 				Name:           "Indian & Desi Series",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "korean",
 				Name:           "K-Drama & Asian Wave",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "korean",
 				Name:           "Korean & Asian Movies",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "movie",
 				ID:             "action",
 				Name:           "Action & Sci-Fi Universe",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 			{
 				Type:           "series",
 				ID:             "anime",
 				Name:           "Anime & Animation",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
 		},

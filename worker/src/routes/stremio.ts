@@ -13,26 +13,26 @@ const MANIFEST: StremioManifest = {
   resources: ['catalog', 'meta', 'stream', 'subtitles'],
   types: ['movie', 'series', 'anime'],
   catalogs: [
-    { type: 'movie', id: 'top', name: 'Popular Movies', extraSupported: ['search', 'genre', 'skip'] },
-    { type: 'series', id: 'top', name: 'Popular Series', extraSupported: ['search', 'genre', 'skip'] },
-    { type: 'movie', id: 'netflix', name: 'Netflix Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'netflix', name: 'Netflix Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'prime', name: 'Prime Video Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'prime', name: 'Prime Video Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'hotstar', name: 'Hotstar & Disney Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'hotstar', name: 'Hotstar & Disney Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'anime', name: 'Anime Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'anime', name: 'Anime Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'bollywood', name: 'Bollywood Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'bollywood', name: 'Bollywood Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'korean', name: 'K-Drama Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'korean', name: 'K-Drama Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'action', name: 'Action Movies', extraSupported: ['skip'] },
-    { type: 'series', id: 'action', name: 'Action Series', extraSupported: ['skip'] },
-    { type: 'movie', id: 'year', name: 'New Movies', extraSupported: ['genre', 'skip'] },
-    { type: 'series', id: 'year', name: 'New Series', extraSupported: ['genre', 'skip'] },
-    { type: 'movie', id: 'imdbRating', name: 'Top Rated Movies', extraSupported: ['genre', 'skip'] },
-    { type: 'series', id: 'imdbRating', name: 'Top Rated Series', extraSupported: ['genre', 'skip'] },
+    { type: 'movie', id: 'top', name: 'Popular Movies', extra: [{ name: 'search' }, { name: 'genre' }, { name: 'skip' }], extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'series', id: 'top', name: 'Popular Series', extra: [{ name: 'search' }, { name: 'genre' }, { name: 'skip' }], extraSupported: ['search', 'genre', 'skip'] },
+    { type: 'movie', id: 'netflix', name: 'Netflix Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'netflix', name: 'Netflix Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'prime', name: 'Prime Video Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'prime', name: 'Prime Video Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'hotstar', name: 'Hotstar & Disney Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'hotstar', name: 'Hotstar & Disney Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'anime', name: 'Anime Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'anime', name: 'Anime Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'bollywood', name: 'Bollywood Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'bollywood', name: 'Bollywood Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'korean', name: 'K-Drama Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'korean', name: 'K-Drama Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'action', name: 'Action Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'action', name: 'Action Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'year', name: 'New Movies', extra: [{ name: 'genre' }, { name: 'skip' }], extraSupported: ['genre', 'skip'] },
+    { type: 'series', id: 'year', name: 'New Series', extra: [{ name: 'genre' }, { name: 'skip' }], extraSupported: ['genre', 'skip'] },
+    { type: 'movie', id: 'imdbRating', name: 'Top Rated Movies', extra: [{ name: 'genre' }, { name: 'skip' }], extraSupported: ['genre', 'skip'] },
+    { type: 'series', id: 'imdbRating', name: 'Top Rated Series', extra: [{ name: 'genre' }, { name: 'skip' }], extraSupported: ['genre', 'skip'] },
   ],
   idPrefixes: ['tt', 'cnc_'],
   behaviorHints: {
@@ -50,7 +50,15 @@ stremioRouter.get('/manifest.json', async (c) => {
   try {
     const res = await origin.fetchOrigin('/manifest.json', { method: 'GET' });
     if (res.ok) {
-      const liveManifest = await res.json();
+      const liveManifest: any = await res.json();
+      if (Array.isArray(liveManifest.catalogs)) {
+        liveManifest.catalogs = liveManifest.catalogs.map((cat: any) => {
+          if (!cat.extra && Array.isArray(cat.extraSupported)) {
+            cat.extra = cat.extraSupported.map((name: string) => ({ name, isRequired: false }));
+          }
+          return cat;
+        });
+      }
       c.header('Content-Type', 'application/json; charset=utf-8');
       c.header('Access-Control-Allow-Origin', '*');
       c.header('Cache-Control', 'public, max-age=1800');
