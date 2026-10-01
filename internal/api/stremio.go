@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"cncverse-service/internal/core"
 	"cncverse-service/internal/provider"
@@ -785,6 +787,9 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/stream/")
 	path = strings.TrimSuffix(path, ".json")
+	if unescaped, err := url.PathUnescape(path); err == nil {
+		path = unescaped
+	}
 	parts := strings.Split(path, "/")
 	if len(parts) < 2 {
 		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: []StremioStream{}})
@@ -793,6 +798,11 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 
 	mtype := parts[0]
 	rawID := parts[1]
+	if unescaped, err := url.PathUnescape(rawID); err == nil {
+		rawID = unescaped
+	}
+	rawID = strings.ReplaceAll(rawID, "%3A", ":")
+	rawID = strings.ReplaceAll(rawID, "%3a", ":")
 
 	scheme := "https"
 	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
@@ -804,7 +814,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 	}
 	selfBase := fmt.Sprintf("%s://%s", scheme, host)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	var streams []StremioStream
@@ -891,6 +901,15 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		streams = s.buildStremioStreamsForID(ctx, selfBase, targetID, targetTitle, defaultProv)
+		seenURLs := make(map[string]bool)
+		var uniqueStreams []StremioStream
+		for _, strm := range streams {
+			if strm.URL != "" && !seenURLs[strm.URL] {
+				seenURLs[strm.URL] = true
+				uniqueStreams = append(uniqueStreams, strm)
+			}
+		}
+		streams = uniqueStreams
 		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
 		return
 	}
@@ -914,14 +933,14 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		titleName := resolveImdbTitle(ctx, imdbID, mtype == "series")
-		if titleName == "" {
+		targetMeta := resolveImdbTitle(ctx, imdbID, mtype == "series")
+		if targetMeta.Title == "" {
 			jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: []StremioStream{}})
 			return
 		}
 
 		// Search upstream for matching title across providers concurrently
-		provKeys := []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"}
+		provKeys := []string{"desktop_nf", "desktop_pv", "desktop_hs"}
 		type provResult struct {
 			provKey string
 			streams []StremioStream
@@ -937,10 +956,10 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 			provWg.Add(1)
 			go func(key string, p provider.Provider) {
 				defer provWg.Done()
-				subCtx, subCancel := context.WithTimeout(ctx, 12*time.Second)
+				subCtx, subCancel := context.WithTimeout(ctx, 25*time.Second)
 				defer subCancel()
 
-				items, err := p.Search(subCtx, titleName)
+				items, err := p.Search(subCtx, targetMeta.Title)
 				if err != nil || len(items) == 0 {
 					return
 				}
@@ -948,6 +967,10 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 				var provStreams []StremioStream
 				if mtype == "movie" {
 					for _, item := range items {
+						itemYear := extractYear(item.Title)
+						if !isStrictTitleMatch(targetMeta.Title, targetMeta.Year, item.Title, itemYear) {
+							continue
+						}
 						strms := s.buildStremioStreamsForID(subCtx, selfBase, item.ID, item.Title, key)
 						if len(strms) > 0 {
 							provStreams = append(provStreams, strms...)
@@ -957,14 +980,24 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 				} else {
 					// Series: check search result items for requested season/episode
 					for _, item := range items {
+						itemYear := extractYear(item.Title)
+						if !isStrictTitleMatch(targetMeta.Title, targetMeta.Year, item.Title, itemYear) {
+							continue
+						}
 						details, err := p.GetDetails(subCtx, item.ID)
 						if err != nil || details == nil {
 							continue
 						}
+						if details.Year != "" {
+							detYear := extractYear(details.Year)
+							if detYear > 0 && targetMeta.Year > 0 && !checkYearCompatibility(targetMeta.Year, detYear) {
+								continue
+							}
+						}
 						foundEp := false
 						for _, ep := range details.Episodes {
 							if ep.Season == season && ep.Episode == episode {
-								epTitle := fmt.Sprintf("%s - S%dE%d", titleName, season, episode)
+								epTitle := fmt.Sprintf("%s - S%dE%d", targetMeta.Title, season, episode)
 								strms := s.buildStremioStreamsForID(subCtx, selfBase, ep.ID, epTitle, key)
 								if len(strms) > 0 {
 									provStreams = append(provStreams, strms...)
@@ -988,7 +1021,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 		provWg.Wait()
 		close(resChan)
 
-		// Collect streams preserving provider priority order (desktop_nf > desktop_pv > desktop_hs > desktop_dp)
+		// Collect streams preserving provider priority order (desktop_nf > desktop_pv > desktop_hs)
 		provMap := make(map[string][]StremioStream)
 		for res := range resChan {
 			provMap[res.provKey] = res.streams
@@ -999,6 +1032,18 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 				streams = append(streams, strms...)
 			}
 		}
+
+		// Deduplicate streams by URL
+		seenURLs := make(map[string]bool)
+		var uniqueStreams []StremioStream
+		for _, strm := range streams {
+			if strm.URL != "" && !seenURLs[strm.URL] {
+				seenURLs[strm.URL] = true
+				uniqueStreams = append(uniqueStreams, strm)
+			}
+		}
+		streams = uniqueStreams
+
 		jsonResponse(w, http.StatusOK, StremioStreamsResponse{Streams: streams})
 		return
 	}
@@ -1019,6 +1064,16 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 	}
 	mobProv := strings.TrimPrefix(provider, "desktop_")
 
+	provDisplayName := "HPrime"
+	switch desktopProv {
+	case "desktop_nf":
+		provDisplayName = "HPrime [Netflix]"
+	case "desktop_pv":
+		provDisplayName = "HPrime [Prime]"
+	case "desktop_hs", "desktop_dp":
+		provDisplayName = "HPrime [Hotstar]"
+	}
+
 	// Collect subtitles (NetMirror upstream VTT)
 	var subs []StremioSubtitle
 	subs = append(subs, StremioSubtitle{
@@ -1027,7 +1082,7 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		URL:  fmt.Sprintf("https://s35.freecdn34.top/subs/%s/eng.vtt", id),
 	})
 
-	// 1. CNCVerse Desktop Streams (NewTV Direct Relay - Full Multi-Audio & Subtitles)
+	// 1. HPrime Desktop Streams (NewTV Direct Relay - Full Multi-Audio & Subtitles)
 	for _, q := range []string{"1080p", "720p", "480p"} {
 		urlQ := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s",
 			streamBase, url.QueryEscape(id), url.QueryEscape(desktopProv), url.QueryEscape(q))
@@ -1040,8 +1095,8 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		}
 
 		streams = append(streams, StremioStream{
-			Name:  fmt.Sprintf("CNCVerse Desktop [%s]", q),
-			Title: fmt.Sprintf("⚡ %s • NewTV Direct Relay\n%s • %s", q, title, desc),
+			Name:  fmt.Sprintf("%s • %s", provDisplayName, q),
+			Title: fmt.Sprintf("⚡ %s • %s\n%s • %s", provDisplayName, q, title, desc),
 			URL:   urlQ,
 			BehaviorHints: map[string]any{
 				"notWebReady": false,
@@ -1050,21 +1105,21 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		})
 	}
 
-	// 2. CNCVerse Mobile Streams (Mobile Direct Relay - High Speed Stream)
+	// 2. HPrime Mobile Streams (Mobile Direct Relay - High Speed Stream)
 	for _, q := range []string{"1080p", "720p", "480p"} {
 		urlQ := fmt.Sprintf("%s/v1/hls/playlist.m3u8?id=%s&provider=%s&q=%s",
 			streamBase, url.QueryEscape(id), url.QueryEscape(mobProv), url.QueryEscape(q))
 
-		desc := "Full HD • Multi-Audio & Subtitles"
+		desc := "Full HD • Mobile Relay"
 		if q == "720p" {
-			desc = "HD • Fast Buffer"
+			desc = "HD • Mobile Relay"
 		} else if q == "480p" {
-			desc = "SD • Data Saver"
+			desc = "SD • Mobile Relay"
 		}
 
 		streams = append(streams, StremioStream{
-			Name:  fmt.Sprintf("CNCVerse Mobile [%s]", q),
-			Title: fmt.Sprintf("📱 %s • Mobile Direct Relay\n%s • %s", q, title, desc),
+			Name:  fmt.Sprintf("%s [Mobile] • %s", provDisplayName, q),
+			Title: fmt.Sprintf("📱 %s [Mobile] • %s\n%s • %s", provDisplayName, q, title, desc),
 			URL:   urlQ,
 			BehaviorHints: map[string]any{
 				"notWebReady": false,
@@ -1110,7 +1165,8 @@ func (s *Server) HandleStremioSubtitles(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 
-		titleName := resolveImdbTitle(ctx, imdbID, mtype == "series")
+		imdbMeta := resolveImdbTitle(ctx, imdbID, mtype == "series")
+		titleName := imdbMeta.Title
 		if titleName != "" {
 			for _, provKey := range []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_dp"} {
 				prov := s.providers[provKey]
@@ -1206,8 +1262,13 @@ func (s *Server) HandleStremioSubtitles(w http.ResponseWriter, r *http.Request) 
 	jsonResponse(w, http.StatusOK, StremioSubtitlesResponse{Subtitles: subs})
 }
 
-func resolveImdbTitle(ctx context.Context, imdbID string, isSeries bool) string {
-	client := &http.Client{Timeout: 8 * time.Second}
+type resolvedImdbMeta struct {
+	Title string
+	Year  int
+}
+
+func resolveImdbTitle(ctx context.Context, imdbID string, isSeries bool) resolvedImdbMeta {
+	client := &http.Client{Timeout: 10 * time.Second}
 	mtype := "movie"
 	if isSeries {
 		mtype = "series"
@@ -1215,7 +1276,7 @@ func resolveImdbTitle(ctx context.Context, imdbID string, isSeries bool) string 
 	url := fmt.Sprintf("https://v3-cinemeta.strem.io/meta/%s/%s.json", mtype, imdbID)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return ""
+		return resolvedImdbMeta{}
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
 
@@ -1224,24 +1285,121 @@ func resolveImdbTitle(ctx context.Context, imdbID string, isSeries bool) string 
 		if resp != nil {
 			resp.Body.Close()
 		}
-		return ""
+		return resolvedImdbMeta{}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return ""
+		return resolvedImdbMeta{}
 	}
 
 	var data struct {
 		Meta struct {
-			Name string `json:"name"`
+			Name        string `json:"name"`
+			Year        string `json:"year"`
+			ReleaseInfo string `json:"releaseInfo"`
 		} `json:"meta"`
 	}
 	if err := json.Unmarshal(body, &data); err == nil {
-		return data.Meta.Name
+		res := resolvedImdbMeta{Title: data.Meta.Name}
+		yearStr := data.Meta.Year
+		if yearStr == "" {
+			yearStr = data.Meta.ReleaseInfo
+		}
+		re := regexp.MustCompile(`\b(19\d\d|20\d\d)\b`)
+		if m := re.FindString(yearStr); m != "" {
+			res.Year, _ = strconv.Atoi(m)
+		}
+		return res
 	}
-	return ""
+	return resolvedImdbMeta{}
+}
+
+func cleanTitleForMatch(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune(' ')
+		}
+	}
+	words := strings.Fields(b.String())
+	if len(words) > 0 && words[0] == "the" {
+		words = words[1:]
+	}
+	return strings.Join(words, " ")
+}
+
+func extractYear(s string) int {
+	re := regexp.MustCompile(`\b(19\d\d|20\d\d)\b`)
+	matches := re.FindAllString(s, -1)
+	if len(matches) > 0 {
+		if y, err := strconv.Atoi(matches[len(matches)-1]); err == nil {
+			return y
+		}
+	}
+	return 0
+}
+
+func checkYearCompatibility(targetYear, candidateYear int) bool {
+	if targetYear > 0 && candidateYear > 0 {
+		diff := targetYear - candidateYear
+		if diff < -1 || diff > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func isStrictTitleMatch(targetTitle string, targetYear int, candidateTitle string, candidateYear int) bool {
+	cTarget := cleanTitleForMatch(targetTitle)
+	cCandidate := cleanTitleForMatch(candidateTitle)
+	if cTarget == "" || cCandidate == "" {
+		return false
+	}
+
+	if candidateYear == 0 {
+		candidateYear = extractYear(candidateTitle)
+	}
+
+	// Exact cleaned match
+	if cTarget == cCandidate {
+		return checkYearCompatibility(targetYear, candidateYear)
+	}
+
+	// Check if candidate has year suffix (e.g. "dark matter 2024" vs "dark matter")
+	if strings.HasPrefix(cCandidate, cTarget) {
+		rem := strings.TrimSpace(strings.TrimPrefix(cCandidate, cTarget))
+		if rem == "" {
+			return checkYearCompatibility(targetYear, candidateYear)
+		}
+		if len(rem) == 4 {
+			if y, err := strconv.Atoi(rem); err == nil && y >= 1900 && y <= 2100 {
+				if candidateYear == 0 {
+					candidateYear = y
+				}
+				return checkYearCompatibility(targetYear, candidateYear)
+			}
+		}
+	}
+
+	// Check if target has year suffix
+	if strings.HasPrefix(cTarget, cCandidate) {
+		rem := strings.TrimSpace(strings.TrimPrefix(cTarget, cCandidate))
+		if rem == "" {
+			return checkYearCompatibility(targetYear, candidateYear)
+		}
+		if len(rem) == 4 {
+			if y, err := strconv.Atoi(rem); err == nil && y >= 1900 && y <= 2100 {
+				return checkYearCompatibility(targetYear, candidateYear)
+			}
+		}
+	}
+
+	return false
 }
 
 func mapToStremioMeta(m map[string]any) StremioMeta {

@@ -85,7 +85,7 @@ export async function maskAndAccelerateStreams(
 
       securedStreams.push({
         ...stream,
-        name: stream.name?.replace('CNC Verse', '⚡ HPrime Turbo [Bunny]') || '⚡ HPrime Turbo',
+        name: stream.name ? stream.name.replace(/CNC\s*Verse/gi, '⚡ HPrime') : '⚡ HPrime Turbo',
         title: `${stream.title || ''}\n🛡️ Protected by Uncanny CDN Edge Relay`,
         url: targetUrl,
         behaviorHints: {

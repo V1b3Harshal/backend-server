@@ -258,23 +258,30 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
  */
 stremioRouter.get('/stream/:type/:id', async (c) => {
   const type = c.req.param('type');
-  const rawId = c.req.param('id');
-  const id = rawId.replace(/\.json$/, '');
+  const rawId = c.req.param('id') || '';
+  const decoded = decodeURIComponent(rawId);
+  const id = decoded.replace(/\.json$/, '').replace(/%3A/gi, ':');
+  const cacheKey = `stream:${type}:${id}`;
   const origin = new OriginClient(c.env);
 
   let streamsResp: StremioStreamsResponse = { streams: [] };
+  let fallbackStreams: StremioStreamsResponse | null = null;
 
   // 1. Check D1 SQLite stream_cache first
   if (c.env.DB) {
     try {
       const cached = await c.env.DB.prepare(
-        'SELECT streams_json FROM stream_cache WHERE cache_key = ? AND expires_at > ?'
-      ).bind(`stream:${type}:${id}`, Date.now()).first<{ streams_json: string }>();
+        'SELECT streams_json, expires_at FROM stream_cache WHERE cache_key = ?'
+      ).bind(cacheKey).first<{ streams_json: string; expires_at: number }>();
 
       if (cached && cached.streams_json) {
         const parsed = JSON.parse(cached.streams_json) as StremioStreamsResponse;
         if (Array.isArray(parsed.streams) && parsed.streams.length > 0) {
-          streamsResp = parsed;
+          if (cached.expires_at > Date.now()) {
+            streamsResp = parsed;
+          } else {
+            fallbackStreams = parsed;
+          }
         }
       }
     } catch (err) {
@@ -285,6 +292,12 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
   // 2. Fetch fresh streams from Origin scraper service if not in cache
   if (!streamsResp.streams || streamsResp.streams.length === 0) {
     streamsResp = await origin.getStreams(type, id);
+
+    // If origin returned 0 streams, fallback to cached streams if available
+    if ((!streamsResp.streams || streamsResp.streams.length === 0) && fallbackStreams && fallbackStreams.streams.length > 0) {
+      console.log(`Using fallback cached streams for ${cacheKey}`);
+      streamsResp = fallbackStreams;
+    }
 
     // Cache valid streams in D1 (12 hours)
     if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0) {
@@ -297,7 +310,7 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
           ON CONFLICT(cache_key) DO UPDATE SET
             streams_json = excluded.streams_json,
             expires_at = excluded.expires_at
-        `).bind(`stream:${type}:${id}`, id, jsonStr, Date.now(), expiresAt).run()
+        `).bind(cacheKey, id, jsonStr, Date.now(), expiresAt).run()
       );
     }
   }
@@ -305,10 +318,20 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
   // 3. Apply autonomous Bunny CDN relay, IP/server masking, and token security
   const securedStreams = await maskAndAccelerateStreams(streamsResp.streams || []);
 
+  // 4. Deduplicate streams by URL
+  const seenUrls = new Set<string>();
+  const uniqueStreams: StremioStream[] = [];
+  for (const s of securedStreams) {
+    if (s.url && !seenUrls.has(s.url)) {
+      seenUrls.add(s.url);
+      uniqueStreams.push(s);
+    }
+  }
+
   c.header('Content-Type', 'application/json; charset=utf-8');
   c.header('Access-Control-Allow-Origin', '*');
   c.header('Cache-Control', 'public, max-age=600');
-  return c.json({ streams: securedStreams });
+  return c.json({ streams: uniqueStreams });
 });
 
 /**
