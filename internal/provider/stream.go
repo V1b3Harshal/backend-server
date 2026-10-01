@@ -541,9 +541,12 @@ func FetchAndRewriteChildPlaylist(
 	directClient := &http.Client{Timeout: 10 * time.Second}
 	resp, err := directClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
+		status := 0
 		if resp != nil {
+			status = resp.StatusCode
 			resp.Body.Close()
 		}
+		log.Printf("[ChildFetch] Direct fetch failed for %s (status=%d, err=%v). Trying pinned proxy...", variantURL, status, err)
 		if ps != nil {
 			req2, err2 := http.NewRequestWithContext(ctx, "GET", variantURL, nil)
 			if err2 == nil {
@@ -551,6 +554,13 @@ func FetchAndRewriteChildPlaylist(
 				req2.Header.Set("User-Agent", core.UA_NewTV)
 				req2.Header.Set("Cookie", "hd=on")
 				resp, err = ps.Do(req2)
+				if err != nil || (resp != nil && resp.StatusCode != http.StatusOK) {
+					pStatus := 0
+					if resp != nil {
+						pStatus = resp.StatusCode
+					}
+					log.Printf("[ChildFetch] Pinned proxy fetch ALSO failed for %s (proxy=%s, status=%d, err=%v)", variantURL, ps.Proxy(), pStatus, err)
+				}
 			}
 		}
 	}
@@ -560,7 +570,7 @@ func FetchAndRewriteChildPlaylist(
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("child playlist returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("child playlist returned HTTP %d for URL %s (body: %s)", resp.StatusCode, variantURL, string(body))
 	}
 
 	body, err := io.ReadAll(resp.Body)
