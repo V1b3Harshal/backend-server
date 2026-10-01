@@ -744,8 +744,12 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 			if len(details.Episodes) > 0 {
 				var videos []map[string]any
 				for _, ep := range details.Episodes {
+					videoID := fmt.Sprintf("%s:%d:%d", cleanID, ep.Season, ep.Episode)
+					if strings.HasPrefix(id, "cnc_") {
+						videoID = fmt.Sprintf("cnc_%s:%d:%d", cleanID, ep.Season, ep.Episode)
+					}
 					videos = append(videos, map[string]any{
-						"id":      fmt.Sprintf("%s:%d:%d", cleanID, ep.Season, ep.Episode),
+						"id":      videoID,
 						"title":   ep.Title,
 						"season":  ep.Season,
 						"episode": ep.Episode,

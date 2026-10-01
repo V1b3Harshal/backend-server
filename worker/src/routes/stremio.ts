@@ -199,24 +199,36 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
     const res = await origin.fetchOrigin(`/meta/${type}/${id}.json`, { method: 'GET' });
     if (res.ok) {
       const bodyText = await res.text();
+      let finalBody = bodyText;
       let shouldCache = true;
       try {
         const parsed = JSON.parse(bodyText);
         if (type === 'series' && (!parsed?.meta?.videos || parsed.meta.videos.length === 0)) {
           shouldCache = false;
+        } else if (parsed?.meta?.videos && Array.isArray(parsed.meta.videos)) {
+          let modified = false;
+          for (const v of parsed.meta.videos) {
+            if (id.startsWith('cnc_') && v.id && !v.id.startsWith('cnc_') && !v.id.startsWith('tt')) {
+              v.id = `cnc_${v.id}`;
+              modified = true;
+            }
+          }
+          if (modified) {
+            finalBody = JSON.stringify(parsed);
+          }
         }
       } catch {
         shouldCache = false;
       }
       if (c.env.CACHE && shouldCache) {
         c.executionCtx?.waitUntil(
-          c.env.CACHE.put(cacheKey, bodyText, { expirationTtl: 21600 })
+          c.env.CACHE.put(cacheKey, finalBody, { expirationTtl: 21600 })
         );
       }
       c.header('Content-Type', 'application/json; charset=utf-8');
       c.header('Access-Control-Allow-Origin', '*');
       c.header('Cache-Control', shouldCache ? 'public, max-age=21600' : 'no-cache');
-      return c.newResponse(bodyText, 200);
+      return c.newResponse(finalBody, 200);
     }
   } catch (err) {
     console.warn('Origin meta fetch error, trying Cinemeta fallback:', err);
