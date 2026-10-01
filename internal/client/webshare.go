@@ -18,6 +18,7 @@ const WebshareAPIURL = "https://proxy.webshare.io/api/v2/proxy/list/?mode=direct
 var DefaultWebshareTokens = []string{
 	"clq112ubhda6pyk73zvbez2re0k7l10sv5jygkgn",
 	"pafwr4muopu4i3uqm50hahag9vgyo01ok480b6ze",
+	"zzgx11frw4x8qrbk0wjolzkk4knqni6x4o2fx53r",
 	"1ioq1x9ruv2x3v50gwhesjyr30r2gixzwxxq6iim",
 }
 
