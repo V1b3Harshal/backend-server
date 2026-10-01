@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { Bindings, StremioManifest, StremioStreamsResponse, StremioCatalogResponse } from '../types';
+import { Bindings, StremioManifest, StremioStreamsResponse, StremioCatalogResponse, StremioStream } from '../types';
 import { OriginClient } from '../services/originClient';
 import { maskAndAccelerateStreams } from '../services/bunnyRelay';
 

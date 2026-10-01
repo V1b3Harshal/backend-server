@@ -4,6 +4,7 @@ import { Bindings } from './types';
 import { stremioRouter } from './routes/stremio';
 import { authRouter } from './routes/auth';
 import { syncRouter } from './routes/sync';
+import { telemetryRouter } from './routes/telemetry';
 import { OriginClient } from './services/originClient';
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -40,7 +41,10 @@ app.route('/api/v1/auth', authRouter);
 // 6. Multi-Device Playback Synchronization
 app.route('/api/v1/sync', syncRouter);
 
-// 7. Policy & Kill-switch Route
+// 7. Error Telemetry & Streaming Diagnostics
+app.route('/api/v1/telemetry', telemetryRouter);
+
+// 8. Policy & Kill-switch Route
 app.get('/api/v1/policy', async (c) => {
   let minVersion = '1.0.0';
   let latestVersion = '1.1.0';
