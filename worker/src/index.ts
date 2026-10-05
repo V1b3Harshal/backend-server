@@ -5,6 +5,7 @@ import { stremioRouter } from './routes/stremio';
 import { authRouter } from './routes/auth';
 import { syncRouter } from './routes/sync';
 import { telemetryRouter } from './routes/telemetry';
+import { configRouter } from './routes/config';
 import { OriginClient } from './services/originClient';
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -43,6 +44,9 @@ app.route('/api/v1/sync', syncRouter);
 
 // 7. Error Telemetry & Streaming Diagnostics
 app.route('/api/v1/telemetry', telemetryRouter);
+
+// 8. Remote Config & Dynamic Server-Driven UI (SDUI)
+app.route('/api/v1', configRouter);
 
 // 8. Policy & Kill-switch Route
 app.get('/api/v1/policy', async (c) => {

@@ -342,7 +342,11 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
 
   c.header('Content-Type', 'application/json; charset=utf-8');
   c.header('Access-Control-Allow-Origin', '*');
-  c.header('Cache-Control', 'public, max-age=600');
+  if (uniqueStreams.length > 0) {
+    c.header('Cache-Control', 'public, max-age=600');
+  } else {
+    c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  }
   return c.json({ streams: uniqueStreams });
 });
 
