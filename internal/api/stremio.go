@@ -508,15 +508,33 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		cinemetaURL := fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/genre=Animation.json", mtype)
-		if extra != "" {
-			cinemetaURL = fmt.Sprintf("https://v3-cinemeta.strem.io/catalog/%s/top/%s.json", mtype, extra)
+		var animeMetas []StremioMeta
+		if mtype == "movie" {
+			animeMetas = []StremioMeta{
+				{ID: "tt11032374", Type: "movie", Name: "Demon Slayer - Mugen Train", Poster: "https://images.metahub.space/poster/medium/tt11032374/img", ReleaseInfo: "2020", IMDbRating: "8.2", Genres: []string{"Anime", "Action"}},
+				{ID: "tt5323662", Type: "movie", Name: "Your Name.", Poster: "https://images.metahub.space/poster/medium/tt5323662/img", ReleaseInfo: "2016", IMDbRating: "8.4", Genres: []string{"Anime", "Romance"}},
+				{ID: "tt0245429", Type: "movie", Name: "Spirited Away", Poster: "https://images.metahub.space/poster/medium/tt0245429/img", ReleaseInfo: "2001", IMDbRating: "8.6", Genres: []string{"Anime", "Fantasy"}},
+				{ID: "tt15440620", Type: "movie", Name: "Suzume", Poster: "https://images.metahub.space/poster/medium/tt15440620/img", ReleaseInfo: "2022", IMDbRating: "7.7", Genres: []string{"Anime", "Adventure"}},
+				{ID: "tt14331144", Type: "movie", Name: "Jujutsu Kaisen 0", Poster: "https://images.metahub.space/poster/medium/tt14331144/img", ReleaseInfo: "2021", IMDbRating: "7.8", Genres: []string{"Anime", "Action"}},
+				{ID: "tt5311514", Type: "movie", Name: "A Silent Voice", Poster: "https://images.metahub.space/poster/medium/tt5311514/img", ReleaseInfo: "2016", IMDbRating: "8.1", Genres: []string{"Anime", "Drama"}},
+				{ID: "tt0347149", Type: "movie", Name: "Howl's Moving Castle", Poster: "https://images.metahub.space/poster/medium/tt0347149/img", ReleaseInfo: "2004", IMDbRating: "8.2", Genres: []string{"Anime", "Fantasy"}},
+			}
+		} else {
+			animeMetas = []StremioMeta{
+				{ID: "tt21209876", Type: "series", Name: "Solo Leveling", Poster: "https://images.metahub.space/poster/medium/tt21209876/img", ReleaseInfo: "2024", IMDbRating: "8.4", Genres: []string{"Anime", "Action"}},
+				{ID: "tt9335498", Type: "series", Name: "Demon Slayer: Kimetsu no Yaiba", Poster: "https://images.metahub.space/poster/medium/tt9335498/img", ReleaseInfo: "2019", IMDbRating: "8.6", Genres: []string{"Anime", "Action"}},
+				{ID: "tt2560140", Type: "series", Name: "Attack on Titan", Poster: "https://images.metahub.space/poster/medium/tt2560140/img", ReleaseInfo: "2013", IMDbRating: "9.1", Genres: []string{"Anime", "Action"}},
+				{ID: "tt12343534", Type: "series", Name: "Jujutsu Kaisen", Poster: "https://images.metahub.space/poster/medium/tt12343534/img", ReleaseInfo: "2020", IMDbRating: "8.5", Genres: []string{"Anime", "Supernatural"}},
+				{ID: "tt13616990", Type: "series", Name: "Chainsaw Man", Poster: "https://images.metahub.space/poster/medium/tt13616990/img", ReleaseInfo: "2022", IMDbRating: "8.4", Genres: []string{"Anime", "Action"}},
+				{ID: "tt0877057", Type: "series", Name: "Death Note", Poster: "https://images.metahub.space/poster/medium/tt0877057/img", ReleaseInfo: "2006", IMDbRating: "8.9", Genres: []string{"Anime", "Mystery"}},
+				{ID: "tt0388629", Type: "series", Name: "One Piece", Poster: "https://images.metahub.space/poster/medium/tt0388629/img", ReleaseInfo: "1999", IMDbRating: "8.9", Genres: []string{"Anime", "Adventure"}},
+				{ID: "tt7441658", Type: "series", Name: "Black Clover", Poster: "https://images.metahub.space/poster/medium/tt7441658/img", ReleaseInfo: "2017", IMDbRating: "8.3", Genres: []string{"Anime", "Fantasy"}},
+			}
 		}
-		if catResp, ok := fetchCinemetaCatalog(ctx, cinemetaURL); ok {
-			s.setCache(cacheKey, catResp, 2*time.Hour)
-			jsonResponse(w, http.StatusOK, catResp)
-			return
-		}
+		catResp := StremioCatalogResponse{Metas: animeMetas}
+		s.setCache(cacheKey, catResp, 2*time.Hour)
+		jsonResponse(w, http.StatusOK, catResp)
+		return
 
 	case "action":
 		if s.tmdb != nil && s.tmdb.HasKey() {

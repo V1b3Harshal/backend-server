@@ -31,9 +31,43 @@ app.use('*', async (c, next) => {
 app.get('/health', (c) => c.json({ status: 'ok', service: 'hprime-edge-worker', timestamp: Date.now() }));
 app.get('/ping', (c) => c.text('pong'));
 
-// 4. Stremio Addon Protocol Routes
-// Standard Stremio clients look at both root (/manifest.json) and prefixed (/stremio/manifest.json)
-app.route('/stremio', stremioRouter);
+// 4. Discrete Backend Security: Guard private media, stream, and catalog endpoints
+const HPRIME_CLIENT_KEY = 'hprime-v1-sec-9a4f21';
+
+app.use('*', async (c, next) => {
+  const path = c.req.path;
+  if (path === '/health' || path === '/ping') {
+    return next();
+  }
+
+  const isPrivateMediaRoute =
+    path === '/manifest.json' ||
+    path.startsWith('/stream/') ||
+    path.startsWith('/catalog/') ||
+    path.startsWith('/meta/') ||
+    path.startsWith('/subtitles/') ||
+    path.startsWith('/stremio');
+
+  if (isPrivateMediaRoute) {
+    const clientKey = c.req.header('x-hprime-client-key') || c.req.header('X-HPrime-Client-Key');
+    const authHeader = c.req.header('Authorization');
+    const configuredSecret = (c.env as any).HPRIME_CLIENT_KEY || HPRIME_CLIENT_KEY;
+
+    if (clientKey !== configuredSecret && !(authHeader && authHeader.startsWith('Bearer '))) {
+      return c.json(
+        {
+          error: 'Forbidden',
+          message: 'Access restricted. This is a private HPrime backend.',
+        },
+        403
+      );
+    }
+  }
+
+  return next();
+});
+
+// 5. Private HPrime Media Protocol Routes
 app.route('/', stremioRouter);
 
 // 5. Auth & Device Hardware Attestation Routes

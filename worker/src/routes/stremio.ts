@@ -74,6 +74,32 @@ stremioRouter.get('/manifest.json', async (c) => {
   return c.json(MANIFEST);
 });
 
+const CURATED_ANIME_MOVIES = [
+  { id: 'tt11032374', type: 'movie', name: 'Demon Slayer - Mugen Train', poster: 'https://images.metahub.space/poster/medium/tt11032374/img', releaseInfo: '2020', imdbRating: '8.2', genres: ['Anime', 'Action', 'Fantasy'] },
+  { id: 'tt5323662', type: 'movie', name: 'Your Name.', poster: 'https://images.metahub.space/poster/medium/tt5323662/img', releaseInfo: '2016', imdbRating: '8.4', genres: ['Anime', 'Romance', 'Drama'] },
+  { id: 'tt0245429', type: 'movie', name: 'Spirited Away', poster: 'https://images.metahub.space/poster/medium/tt0245429/img', releaseInfo: '2001', imdbRating: '8.6', genres: ['Anime', 'Fantasy', 'Adventure'] },
+  { id: 'tt15440620', type: 'movie', name: 'Suzume', poster: 'https://images.metahub.space/poster/medium/tt15440620/img', releaseInfo: '2022', imdbRating: '7.7', genres: ['Anime', 'Adventure', 'Fantasy'] },
+  { id: 'tt14331144', type: 'movie', name: 'Jujutsu Kaisen 0', poster: 'https://images.metahub.space/poster/medium/tt14331144/img', releaseInfo: '2021', imdbRating: '7.8', genres: ['Anime', 'Action', 'Fantasy'] },
+  { id: 'tt5311514', type: 'movie', name: 'A Silent Voice', poster: 'https://images.metahub.space/poster/medium/tt5311514/img', releaseInfo: '2016', imdbRating: '8.1', genres: ['Anime', 'Drama'] },
+  { id: 'tt0347149', type: 'movie', name: "Howl's Moving Castle", poster: 'https://images.metahub.space/poster/medium/tt0347149/img', releaseInfo: '2004', imdbRating: '8.2', genres: ['Anime', 'Fantasy'] },
+  { id: 'tt0119698', type: 'movie', name: 'Princess Mononoke', poster: 'https://images.metahub.space/poster/medium/tt0119698/img', releaseInfo: '1997', imdbRating: '8.3', genres: ['Anime', 'Adventure'] },
+  { id: 'tt9426210', type: 'movie', name: 'Weathering with You', poster: 'https://images.metahub.space/poster/medium/tt9426210/img', releaseInfo: '2019', imdbRating: '7.5', genres: ['Anime', 'Fantasy'] },
+  { id: 'tt0094625', type: 'movie', name: 'Akira', poster: 'https://images.metahub.space/poster/medium/tt0094625/img', releaseInfo: '1988', imdbRating: '8.0', genres: ['Anime', 'Sci-Fi', 'Action'] },
+];
+
+const CURATED_ANIME_SERIES = [
+  { id: 'tt21209876', type: 'series', name: 'Solo Leveling', poster: 'https://images.metahub.space/poster/medium/tt21209876/img', releaseInfo: '2024', imdbRating: '8.4', genres: ['Anime', 'Action', 'Fantasy'] },
+  { id: 'tt9335498', type: 'series', name: 'Demon Slayer: Kimetsu no Yaiba', poster: 'https://images.metahub.space/poster/medium/tt9335498/img', releaseInfo: '2019–', imdbRating: '8.6', genres: ['Anime', 'Action', 'Fantasy'] },
+  { id: 'tt2560140', type: 'series', name: 'Attack on Titan', poster: 'https://images.metahub.space/poster/medium/tt2560140/img', releaseInfo: '2013–2023', imdbRating: '9.1', genres: ['Anime', 'Action', 'Drama'] },
+  { id: 'tt12343534', type: 'series', name: 'Jujutsu Kaisen', poster: 'https://images.metahub.space/poster/medium/tt12343534/img', releaseInfo: '2020–', imdbRating: '8.5', genres: ['Anime', 'Action', 'Supernatural'] },
+  { id: 'tt13616990', type: 'series', name: 'Chainsaw Man', poster: 'https://images.metahub.space/poster/medium/tt13616990/img', releaseInfo: '2022–', imdbRating: '8.4', genres: ['Anime', 'Action', 'Horror'] },
+  { id: 'tt0877057', type: 'series', name: 'Death Note', poster: 'https://images.metahub.space/poster/medium/tt0877057/img', releaseInfo: '2006–2007', imdbRating: '8.9', genres: ['Anime', 'Crime', 'Drama'] },
+  { id: 'tt0388629', type: 'series', name: 'One Piece', poster: 'https://images.metahub.space/poster/medium/tt0388629/img', releaseInfo: '1999–', imdbRating: '8.9', genres: ['Anime', 'Action', 'Adventure'] },
+  { id: 'tt7441658', type: 'series', name: 'Black Clover', poster: 'https://images.metahub.space/poster/medium/tt7441658/img', releaseInfo: '2017–2021', imdbRating: '8.3', genres: ['Anime', 'Action', 'Fantasy'] },
+  { id: 'tt13706018', type: 'series', name: 'SPY x FAMILY', poster: 'https://images.metahub.space/poster/medium/tt13706018/img', releaseInfo: '2022–', imdbRating: '8.4', genres: ['Anime', 'Comedy', 'Action'] },
+  { id: 'tt11958344', type: 'series', name: 'Bleach: Thousand-Year Blood War', poster: 'https://images.metahub.space/poster/medium/tt11958344/img', releaseInfo: '2022–', imdbRating: '9.0', genres: ['Anime', 'Action', 'Fantasy'] },
+];
+
 /**
  * GET /catalog/:type/:id and /catalog/:type/:id/:extra
  * Stremio catalog listings (Provider feeds, Curated Hubs + Cinemeta & IMDb)
@@ -85,6 +111,15 @@ const handleCatalog = async (c: any) => {
   const rawExtra = c.req.param('extra');
   const extra = rawExtra ? rawExtra.replace(/\.json$/, '') : undefined;
   const origin = new OriginClient(c.env);
+
+  // Curated Anime Hub
+  if (id === 'anime') {
+    const metas = type === 'movie' ? CURATED_ANIME_MOVIES : CURATED_ANIME_SERIES;
+    c.header('Content-Type', 'application/json; charset=utf-8');
+    c.header('Access-Control-Allow-Origin', '*');
+    c.header('Cache-Control', 'public, max-age=7200');
+    return c.json({ metas });
+  }
 
   // Check cache
   const cacheKey = extra ? `cat:v3:${type}:${id}:${extra}` : `cat:v3:${type}:${id}`;
