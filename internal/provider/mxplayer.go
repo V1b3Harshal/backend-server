@@ -31,11 +31,12 @@ var (
 
 // MXPlayerProvider implements the Provider interface for Amazon MX Player.
 type MXPlayerProvider struct {
-	client  *http.Client
-	baseURL string
-	apiURL  string
-	cdnURL  string
-	imgURL  string
+	client       *http.Client
+	directClient *http.Client
+	baseURL      string
+	apiURL       string
+	cdnURL       string
+	imgURL       string
 
 	cacheMu sync.RWMutex
 	cache   map[string]*mxCachedItem
@@ -105,9 +106,14 @@ type mxMxplayStream struct {
 }
 
 // NewMXPlayerProvider creates a new MXPlayer provider with adaptive configuration.
-func NewMXPlayerProvider(httpClient *http.Client, customBaseURL, customApiURL, customCdnURL, customImgURL string) *MXPlayerProvider {
+func NewMXPlayerProvider(httpClient, directClient *http.Client, customBaseURL, customApiURL, customCdnURL, customImgURL string) *MXPlayerProvider {
 	if httpClient == nil {
 		httpClient = &http.Client{
+			Timeout: 20 * time.Second,
+		}
+	}
+	if directClient == nil {
+		directClient = &http.Client{
 			Timeout: 20 * time.Second,
 		}
 	}
@@ -133,13 +139,32 @@ func NewMXPlayerProvider(httpClient *http.Client, customBaseURL, customApiURL, c
 	}
 
 	return &MXPlayerProvider{
-		client:  httpClient,
-		baseURL: baseURL,
-		apiURL:  apiURL,
-		cdnURL:  cdnURL,
-		imgURL:  imgURL,
-		cache:   make(map[string]*mxCachedItem),
+		client:       httpClient,
+		directClient: directClient,
+		baseURL:      baseURL,
+		apiURL:       apiURL,
+		cdnURL:       cdnURL,
+		imgURL:       imgURL,
+		cache:        make(map[string]*mxCachedItem),
 	}
+}
+
+func (p *MXPlayerProvider) doWithFallback(req *http.Request) (*http.Response, error) {
+	resp, err := p.client.Do(req)
+	if err == nil && resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusBadGateway {
+		return resp, nil
+	}
+
+	// If proxied client got 403 Forbidden or failed, retry with direct client
+	if p.directClient != nil && p.directClient != p.client {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		// Clone request body if needed or replay request
+		return p.directClient.Do(req)
+	}
+
+	return resp, err
 }
 
 func (p *MXPlayerProvider) setMXHeaders(req *http.Request, isPost bool) {
@@ -183,7 +208,7 @@ func (p *MXPlayerProvider) Search(ctx context.Context, query string) ([]core.Sea
 	}
 	p.setMXHeaders(req, true)
 
-	resp, err := p.client.Do(req)
+	resp, err := p.doWithFallback(req)
 	if err != nil {
 		return nil, fmt.Errorf("mxplayer search request failed: %w", err)
 	}
@@ -349,7 +374,7 @@ func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, err
 		}
 		p.setMXHeaders(req, false)
 
-		resp, err := p.client.Do(req)
+		resp, err := p.doWithFallback(req)
 		if err != nil {
 			continue
 		}
@@ -413,7 +438,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 	reqCol, err := http.NewRequestWithContext(ctx, "GET", colURL, nil)
 	if err == nil {
 		p.setMXHeaders(reqCol, false)
-		if respCol, err := p.client.Do(reqCol); err == nil {
+		if respCol, err := p.doWithFallback(reqCol); err == nil {
 			bodyCol, _ := io.ReadAll(respCol.Body)
 			respCol.Body.Close()
 
@@ -447,7 +472,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 		req, err := http.NewRequestWithContext(ctx, "GET", webURL, nil)
 		if err == nil {
 			p.setMXHeaders(req, false)
-			resp, err := p.client.Do(req)
+			resp, err := p.doWithFallback(req)
 			if err == nil {
 				body, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
@@ -491,7 +516,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 		}
 		p.setMXHeaders(req, false)
 
-		resp, err := p.client.Do(req)
+		resp, err := p.doWithFallback(req)
 		if err != nil {
 			continue
 		}
@@ -533,7 +558,7 @@ func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxI
 	req, err := http.NewRequestWithContext(ctx, "GET", itemURL, nil)
 	if err == nil {
 		p.setMXHeaders(req, false)
-		resp, err := p.client.Do(req)
+		resp, err := p.doWithFallback(req)
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
@@ -549,7 +574,7 @@ func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxI
 	req2, err := http.NewRequestWithContext(ctx, "GET", seriesURL, nil)
 	if err == nil {
 		p.setMXHeaders(req2, false)
-		resp2, err := p.client.Do(req2)
+		resp2, err := p.doWithFallback(req2)
 		if err == nil {
 			body2, _ := io.ReadAll(resp2.Body)
 			resp2.Body.Close()

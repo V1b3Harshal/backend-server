@@ -84,7 +84,7 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 	}
 
 	// 4. Test MXPlayer Catalog
-	mxProvider := provider.NewMXPlayerProvider(nil, "", "", "", "")
+	mxProvider := provider.NewMXPlayerProvider(nil, nil, "", "", "", "")
 	s.providers = map[string]provider.Provider{
 		"desktop_mx": mxProvider,
 		"mx":         mxProvider,

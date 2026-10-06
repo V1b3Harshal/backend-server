@@ -156,6 +156,11 @@ func (c *HttpClient) CreateStickySession() *http.Client {
 	}
 }
 
+// DirectClient returns the underlying unproxied http.Client.
+func (c *HttpClient) DirectClient() *http.Client {
+	return c.direct
+}
+
 // GetClient returns a client from an acquired pinned session.
 func (c *HttpClient) GetClient() *http.Client {
 	return c.AcquirePinned().Client()

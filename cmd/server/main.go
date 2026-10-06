@@ -100,7 +100,7 @@ func main() {
 	dpDesktop := provider.NewDesktopProvider("Disney", "hs", cfg.MainURL, "/mobile/hs/search.php?s=", "/mobile/hs/post.php?id=", "/mobile/hs/episodes.php?s=", resolver, httpClient, sessionMgr)
 
 	// 3. MXPlayer Provider (Adaptive CDN & Catalog)
-	mxPlayer := provider.NewMXPlayerProvider(httpClient.GetClient(), cfg.MXBaseURL, cfg.MXApiURL, cfg.MXCdnURL, cfg.MXImgURL)
+	mxPlayer := provider.NewMXPlayerProvider(httpClient.GetClient(), httpClient.DirectClient(), cfg.MXBaseURL, cfg.MXApiURL, cfg.MXCdnURL, cfg.MXImgURL)
 
 	provMap := map[string]provider.Provider{
 		// Mobile Aliases
