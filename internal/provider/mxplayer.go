@@ -562,26 +562,104 @@ func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, err
 }
 
 // BrowseShelf fetches items for a specific shelf/catalog ID.
+type mxTabResponse struct {
+	Sections []struct {
+		ID    string   `json:"id"`
+		Title string   `json:"title"`
+		Type  string   `json:"type"`
+		Items []mxItem `json:"items"`
+	} `json:"sections"`
+}
+
 // Supports: "mx_shows", "mx_thrillers", "mx_movies"
 func (p *MXPlayerProvider) BrowseShelf(ctx context.Context, shelfKey string) ([]core.SearchItem, error) {
-	genreID := ""
+	tabID := ""
 	itemType := 2
 	switch shelfKey {
 	case "mx_shows", "mxplayer", "mx":
-		genreID = "b413dff55bdad743c577a8bea3b65044"
-		itemType = 2
-	case "mx_thrillers":
-		genreID = "2dd5daf25be5619543524f360c73c3d8"
+		tabID = "7694f56f59238654b3a6303885f9166f" // MX Web Shows Tab
 		itemType = 2
 	case "mx_movies":
-		genreID = ""
+		tabID = "08f8fce450d1ecf00efa820f611cf57b" // MX Movies Tab
 		itemType = 1
-	default:
-		// Default to shows if unknown
-		genreID = "b413dff55bdad743c577a8bea3b65044"
+	case "mx_thrillers":
+		tabID = "7694f56f59238654b3a6303885f9166f" // Filtered from Shows
+		itemType = 2
+	case "mx_vdesi":
+		tabID = "2314f9c343fc26de17fe0541e83a49df" // MX VDesi Tab
 		itemType = 2
 	}
 
+	// 1. Try curated Tab endpoint first
+	if tabID != "" {
+		tabURL := fmt.Sprintf("%s/home/tab/%s", p.apiURL, tabID)
+		resp, err := p.executeRequest(ctx, "GET", tabURL, nil)
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			var tResp mxTabResponse
+			if jsonErr := json.Unmarshal(body, &tResp); jsonErr == nil && len(tResp.Sections) > 0 {
+				var items []core.SearchItem
+				seen := make(map[string]bool)
+
+				for _, sec := range tResp.Sections {
+					for _, it := range sec.Items {
+						if it.ID == "" || seen[it.ID] {
+							continue
+						}
+						// For thrillers, prioritize thriller / action titles
+						if shelfKey == "mx_thrillers" {
+							low := strings.ToLower(it.Title + " " + it.Description)
+							isThriller := strings.Contains(low, "thriller") || strings.Contains(low, "crime") ||
+								strings.Contains(low, "cop") || strings.Contains(low, "murder") ||
+								strings.Contains(low, "investig") || strings.Contains(low, "mystery") ||
+								strings.Contains(low, "gangster") || strings.Contains(low, "aashram") ||
+								strings.Contains(low, "bhaukaal") || strings.Contains(low, "apharan") ||
+								strings.Contains(low, "raktanchal") || strings.Contains(low, "bisaat") ||
+								strings.Contains(low, "bullets") || strings.Contains(low, "high")
+							if !isThriller && len(items) >= 12 {
+								continue
+							}
+						}
+
+						seen[it.ID] = true
+						itemCopy := it
+						p.putCache(it.ID, &itemCopy, 1*time.Hour)
+
+						mediaType := "movie"
+						if it.Type == "tvshow" || it.Type == "series" || itemType == 2 {
+							mediaType = "series"
+						}
+
+						items = append(items, core.SearchItem{
+							ID:        it.ID,
+							Title:     it.Title,
+							Provider:  p.Name(),
+							Type:      mediaType,
+							PosterURL: p.extractPoster(it.ImageInfo),
+						})
+						if len(items) >= 24 {
+							break
+						}
+					}
+					if len(items) >= 24 {
+						break
+					}
+				}
+
+				if len(items) > 0 {
+					return items, nil
+				}
+			}
+		}
+	}
+
+	// 2. Fallback to BrowseItem endpoint
+	genreID := ""
+	if shelfKey == "mx_thrillers" {
+		genreID = "2dd5daf25be5619543524f360c73c3d8"
+	}
 	feedURL := fmt.Sprintf("%s/detail/browseItem?&pageNum=1&pageSize=24&isCustomized=true&type=%d", p.apiURL, itemType)
 	if genreID != "" {
 		feedURL += fmt.Sprintf("&genreFilterIds=%s", genreID)
@@ -608,7 +686,7 @@ func (p *MXPlayerProvider) BrowseShelf(ctx context.Context, shelfKey string) ([]
 			continue
 		}
 		itemCopy := it
-		p.putCache(it.ID, &itemCopy, 30*time.Minute)
+		p.putCache(it.ID, &itemCopy, 1*time.Hour)
 
 		mediaType := "movie"
 		if it.Type == "tvshow" || it.Type == "series" || itemType == 2 {
@@ -762,6 +840,16 @@ func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxI
 }
 
 func (p *MXPlayerProvider) extractPoster(imgInfo []mxImageInfo) string {
+	// 1. Look for high quality 2:3 vertical portrait poster first
+	for _, img := range imgInfo {
+		if (img.Type == "portrait_large" || img.Type == "portrait" || strings.Contains(img.URL, "2x3")) && img.URL != "" {
+			if strings.HasPrefix(img.URL, "http://") || strings.HasPrefix(img.URL, "https://") {
+				return img.URL
+			}
+			return p.imgURL + strings.TrimPrefix(img.URL, "/")
+		}
+	}
+	// 2. Fallback to any valid image
 	for _, img := range imgInfo {
 		if img.URL != "" {
 			if strings.HasPrefix(img.URL, "http://") || strings.HasPrefix(img.URL, "https://") {

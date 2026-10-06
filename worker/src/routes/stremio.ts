@@ -27,7 +27,6 @@ const MANIFEST: StremioManifest = {
     { type: 'series', id: 'mx_shows', name: 'MX Originals & Web Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'series', id: 'mx_thrillers', name: 'MX Crime Thrillers', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'movie', id: 'mx_movies', name: 'MX Bollywood Hits', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
-    { type: 'series', id: 'mxplayer', name: 'MX Originals', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'movie', id: 'bollywood', name: 'Bollywood Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'series', id: 'bollywood', name: 'Bollywood Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'movie', id: 'korean', name: 'K-Drama Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
@@ -366,26 +365,39 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
 
   if (!hasMXStream) {
     let titleForSearch = '';
-    if (streamsResp.streams && streamsResp.streams.length > 0) {
-      const firstTitle = streamsResp.streams[0].title || '';
-      const lines = firstTitle.split('\n');
-      if (lines.length > 1) {
-        titleForSearch = lines[1].split('•')[0].trim();
-      }
-    }
-    if (!titleForSearch && id.startsWith('tt')) {
+
+    // If IMDB ID, query Cinemeta first for canonical clean title
+    if (id.startsWith('tt')) {
       try {
-        const cmRes = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${id}.json`);
+        const cmRes = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${id.split(':')[0]}.json`);
         if (cmRes.ok) {
           const cmData = await cmRes.json() as any;
           if (cmData?.meta?.name) {
-            titleForSearch = cmData.meta.name;
+            titleForSearch = cmData.meta.name.trim();
           }
         }
       } catch {
         // ignore
       }
     }
+
+    // Fallback: extract title from origin stream descriptions
+    if (!titleForSearch && streamsResp.streams && streamsResp.streams.length > 0) {
+      for (const s of streamsResp.streams) {
+        const raw = s.title || s.name || '';
+        const lines = raw.split('\n');
+        for (const line of lines) {
+          const clean = line.replace(/⚡|📱|🛡️|HPrime|\[.*?\]|•|Full HD|HD|SD|Multi-Audio|Direct CDN|Fast Buffer|Data Saver|Mobile Relay|&.*$/gi, '').trim();
+          if (clean && clean.length > 2 && !clean.toLowerCase().includes('http')) {
+            titleForSearch = clean.split('•')[0].trim();
+            break;
+          }
+        }
+        if (titleForSearch) break;
+      }
+    }
+
+      console.log(`[Edge MX] Attempting MX resolution for ${id} with title: '${titleForSearch}'`);
 
     try {
       const edgeMXStreams = await resolveMXEdgeStreams(type, id, titleForSearch);
@@ -397,8 +409,8 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
     }
   }
 
-  // Cache valid streams in D1 (12 hours)
-  if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0) {
+      // Cache valid streams in D1 (12 hours) if we got streams and either origin succeeded or we added edge streams
+      if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0 && !fallbackStreams) {
     const expiresAt = Date.now() + (12 * 3600 * 1000);
     const jsonStr = JSON.stringify(streamsResp);
     c.executionCtx?.waitUntil(
@@ -415,12 +427,40 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
   // 3. Apply autonomous Bunny CDN relay, IP/server masking, and token security
   const securedStreams = await maskAndAccelerateStreams(streamsResp.streams || []);
 
-  // 4. Deduplicate streams by URL
+  // 4. Enrich provider group and deduplicate streams by URL
   const seenUrls = new Set<string>();
   const uniqueStreams: StremioStream[] = [];
   for (const s of securedStreams) {
     if (s.url && !seenUrls.has(s.url)) {
       seenUrls.add(s.url);
+
+      // Dynamically attach group if missing
+      const titleLower = (s.title || '').toLowerCase();
+      const nameLower = (s.name || '').toLowerCase();
+      const sourceLower = (s.sourceName || '').toLowerCase();
+
+      let group = s.group || s.behaviorHints?.group;
+      if (!group) {
+        if (sourceLower.includes('mxplayer') || nameLower.includes('mx player') || titleLower.includes('mx player')) {
+          group = 'HPrime [MX Player]';
+        } else if (nameLower.includes('[prime]') || titleLower.includes('[prime]') || sourceLower.includes('prime')) {
+          group = 'HPrime [Prime Video]';
+        } else if (nameLower.includes('[netflix]') || titleLower.includes('[netflix]') || sourceLower.includes('netflix')) {
+          group = 'HPrime [Netflix]';
+        } else if (nameLower.includes('[hotstar]') || titleLower.includes('[hotstar]') || sourceLower.includes('hotstar')) {
+          group = 'HPrime [Hotstar]';
+        } else {
+          group = 'HPrime [CNCVerse]';
+        }
+      }
+
+      s.group = group;
+      if (s.behaviorHints) {
+        s.behaviorHints.group = group;
+      } else {
+        s.behaviorHints = { group };
+      }
+
       uniqueStreams.push(s);
     }
   }

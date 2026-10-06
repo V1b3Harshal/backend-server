@@ -89,17 +89,17 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 		"desktop_mx": mxProvider,
 		"mx":         mxProvider,
 	}
-	mxReq := httptest.NewRequest("GET", "/catalog/series/mxplayer.json", nil)
+	mxReq := httptest.NewRequest("GET", "/catalog/series/mx_shows.json", nil)
 	mxW := httptest.NewRecorder()
 	s.HandleStremioCatalog(mxW, mxReq)
 	if mxW.Code != http.StatusOK {
-		t.Fatalf("mxplayer catalog failed with status %d", mxW.Code)
+		t.Fatalf("mx_shows catalog failed with status %d", mxW.Code)
 	}
 	var mxResp StremioCatalogResponse
 	if err := json.Unmarshal(mxW.Body.Bytes(), &mxResp); err != nil {
-		t.Fatalf("expected valid mxplayer catalog response, got: %v", err)
+		t.Fatalf("expected valid mx_shows catalog response, got: %v", err)
 	}
-	t.Logf("mxplayer series catalog returned %d metas", len(mxResp.Metas))
+	t.Logf("mx_shows series catalog returned %d metas", len(mxResp.Metas))
 
 	// 6. Test Stream resolution for Thappad on MXPlayer
 	streamReq := httptest.NewRequest("GET", "/stream/movie/tt10964430.json", nil)

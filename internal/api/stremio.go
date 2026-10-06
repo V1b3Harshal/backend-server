@@ -248,13 +248,6 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
-			{
-				Type:           "series",
-				ID:             "mxplayer",
-				Name:           "MX Originals",
-				Extra:          []StremioExtraProperty{{Name: "skip"}},
-				ExtraSupported: []string{"skip"},
-			},
 		},
 		IDPrefixes: []string{"tt", "cnc_"},
 	}

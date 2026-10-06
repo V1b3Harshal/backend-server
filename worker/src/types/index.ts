@@ -74,12 +74,15 @@ export interface StremioStream {
   title: string;
   url?: string;
   sourceName?: string;
+  group?: string;
   ytId?: string;
   infoHash?: string;
   fileIdx?: number;
   behaviorHints?: {
     notWebReady?: boolean;
     bingeGroup?: string;
+    group?: string;
+    audioUrl?: string;
     proxyHeaders?: {
       request?: Record<string, string>;
       response?: Record<string, string>;
