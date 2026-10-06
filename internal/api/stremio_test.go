@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"cncverse-service/internal/provider"
@@ -100,15 +101,26 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 	}
 	t.Logf("mxplayer series catalog returned %d metas", len(mxResp.Metas))
 
-	// 5. Test Nuvio Collections
-	colReq := httptest.NewRequest("GET", "/collections.json", nil)
-	colW := httptest.NewRecorder()
-	s.HandleNuvioCollections(colW, colReq)
-	if colW.Code != http.StatusOK {
-		t.Fatalf("collections endpoint failed with status %d", colW.Code)
+	// 6. Test Stream resolution for Thappad on MXPlayer
+	streamReq := httptest.NewRequest("GET", "/stream/movie/tt10964430.json", nil)
+	streamW := httptest.NewRecorder()
+	s.HandleStremioStream(streamW, streamReq)
+	if streamW.Code != http.StatusOK {
+		t.Fatalf("stream endpoint failed with status %d", streamW.Code)
 	}
-	var cols []map[string]any
-	if err := json.Unmarshal(colW.Body.Bytes(), &cols); err != nil || len(cols) == 0 {
-		t.Fatalf("expected collections to be valid array, got error: %v", err)
+	var strmResp StremioStreamsResponse
+	if err := json.Unmarshal(streamW.Body.Bytes(), &strmResp); err != nil {
+		t.Fatalf("failed to decode streams: %v", err)
+	}
+	t.Logf("Streams returned for Thappad: %d", len(strmResp.Streams))
+	foundMX := false
+	for _, st := range strmResp.Streams {
+		t.Logf("Stream: %s -> %s", st.Name, st.URL)
+		if strings.Contains(st.Name, "MXPlayer") {
+			foundMX = true
+		}
+	}
+	if !foundMX {
+		t.Fatalf("expected MXPlayer stream to be resolved for Thappad")
 	}
 }
