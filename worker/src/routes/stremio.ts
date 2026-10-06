@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { Bindings, StremioManifest, StremioStreamsResponse, StremioCatalogResponse, StremioStream } from '../types';
 import { OriginClient } from '../services/originClient';
 import { maskAndAccelerateStreams } from '../services/bunnyRelay';
+import { resolveMXEdgeStreams } from '../services/mxResolver';
 
 export const stremioRouter = new Hono<{ Bindings: Bindings }>();
 
@@ -303,6 +304,21 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
   return c.json({ meta: null }, 404);
 });
 
+stremioRouter.get('/test-mx/:title', async (c) => {
+  try {
+    const ep = `https://www.mxplayer.in/detail/movie/01408e840738c64b487fe4bb6a6715ef`;
+    const res = await fetch(ep, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Referer': 'https://www.mxplayer.in/',
+      }
+    });
+    return c.text(await res.text());
+  } catch (e: any) {
+    return c.text(`ERR: ${e.message}\n${e.stack}`);
+  }
+});
+
 /**
  * GET /stream/:type/:id
  * Core stream resolution endpoint
@@ -356,21 +372,59 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
       console.log(`Using fallback cached streams for ${cacheKey}`);
       streamsResp = fallbackStreams;
     }
+  }
 
-    // Cache valid streams in D1 (12 hours)
-    if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0) {
-      const expiresAt = Date.now() + (12 * 3600 * 1000);
-      const jsonStr = JSON.stringify(streamsResp);
-      c.executionCtx?.waitUntil(
-        c.env.DB.prepare(`
-          INSERT INTO stream_cache (cache_key, media_id, streams_json, created_at, expires_at)
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(cache_key) DO UPDATE SET
-            streams_json = excluded.streams_json,
-            expires_at = excluded.expires_at
-        `).bind(cacheKey, id, jsonStr, Date.now(), expiresAt).run()
-      );
+  // 2.5 Resolve Edge MXPlayer CDN streams if not already present
+  const hasMXStream = streamsResp.streams?.some(
+    s => s.sourceName?.includes('MXPlayer') || s.name?.includes('MXPlayer') || s.url?.includes('cloudfront.net')
+  );
+
+  if (!hasMXStream) {
+    let titleForSearch = '';
+    if (streamsResp.streams && streamsResp.streams.length > 0) {
+      const firstTitle = streamsResp.streams[0].title || '';
+      const lines = firstTitle.split('\n');
+      if (lines.length > 1) {
+        titleForSearch = lines[1].split('•')[0].trim();
+      }
     }
+    if (!titleForSearch && id.startsWith('tt')) {
+      try {
+        const cmRes = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${id}.json`);
+        if (cmRes.ok) {
+          const cmData = await cmRes.json() as any;
+          if (cmData?.meta?.name) {
+            titleForSearch = cmData.meta.name;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      const edgeMXStreams = await resolveMXEdgeStreams(type, id, titleForSearch);
+      if (edgeMXStreams && edgeMXStreams.length > 0) {
+        streamsResp.streams = [...edgeMXStreams, ...(streamsResp.streams || [])];
+      }
+    } catch (mxErr) {
+      console.warn('Edge MX stream resolution failed:', mxErr);
+    }
+  }
+
+  // Cache valid streams in D1 (12 hours)
+  if (c.env.DB && streamsResp.streams && streamsResp.streams.length > 0) {
+    const expiresAt = Date.now() + (12 * 3600 * 1000);
+    const jsonStr = JSON.stringify(streamsResp);
+    c.executionCtx?.waitUntil(
+      c.env.DB.prepare(`
+        INSERT INTO stream_cache (cache_key, media_id, streams_json, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+          streams_json = excluded.streams_json,
+          expires_at = excluded.expires_at
+      `).bind(cacheKey, id, jsonStr, Date.now(), expiresAt).run()
+    );
   }
 
   // 3. Apply autonomous Bunny CDN relay, IP/server masking, and token security

@@ -463,6 +463,34 @@ func (s *Server) HandleHLSPlaylist(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
+	// Safety for MXPlayer: MXPlayer streams are direct CloudFront HLS, never NetMirror player.php
+	if provKey == "desktop_mx" || provKey == "mx" || provKey == "mxplayer" {
+		cleanID := strings.TrimPrefix(id, "cnc_")
+		cleanID = strings.TrimPrefix(cleanID, "mx_")
+		res, err := p.Resolve(ctx, cleanID, "")
+		if err == nil && res != nil && len(res.Sources) > 0 {
+			targetURL := res.Sources[0].URL
+			for _, src := range res.Sources {
+				if quality != "" && strings.EqualFold(src.Quality, quality) {
+					targetURL = src.URL
+					break
+				}
+			}
+			http.Redirect(w, r, targetURL, http.StatusFound)
+			return
+		}
+		// Direct CloudFront fallback
+		hlsVariant := "high"
+		if quality == "720p" {
+			hlsVariant = "main"
+		} else if quality == "480p" {
+			hlsVariant = "base"
+		}
+		cfURL := fmt.Sprintf("https://d3sgzbosmwirao.cloudfront.net/video/%s/4/hls/h264_%s.m3u8", cleanID, hlsVariant)
+		http.Redirect(w, r, cfURL, http.StatusFound)
+		return
+	}
+
 	parsedMaster, err := provider.FetchGenuineMasterWithRetry(ctx, s.sessionMgr, s.resolver, s.mainURL, p.OTT(), id)
 	if err != nil {
 		GlobalTelemetry.Log("backend", "ERROR", "HLS", fmt.Sprintf("Failed fetching master id=%s prov=%s: %v", id, provKey, err), nil)

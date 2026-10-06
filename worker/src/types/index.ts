@@ -73,6 +73,7 @@ export interface StremioStream {
   name?: string;
   title: string;
   url?: string;
+  sourceName?: string;
   ytId?: string;
   infoHash?: string;
   fileIdx?: number;
