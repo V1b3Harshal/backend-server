@@ -1149,7 +1149,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // buildStremioStreamsForID constructs stream entries pointing to backend HLS relay
-func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, title, provider string) []StremioStream {
+func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, title, provKey string) []StremioStream {
 	var streams []StremioStream
 
 	streamBase := "https://backend.hprime.xyz"
@@ -1157,11 +1157,11 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		streamBase = selfBase
 	}
 
-	desktopProv := provider
+	desktopProv := provKey
 	if !strings.HasPrefix(desktopProv, "desktop_") {
 		desktopProv = "desktop_" + desktopProv
 	}
-	mobProv := strings.TrimPrefix(provider, "desktop_")
+	mobProv := strings.TrimPrefix(provKey, "desktop_")
 
 	provDisplayName := "HPrime"
 	sourceName := "HPrime Cloud CDN"
@@ -1180,9 +1180,17 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		sourceName = "MXPlayer CDN"
 	}
 
-	// For MXPlayer, resolve direct CloudFront CDN stream
-	if desktopProv == "desktop_mx" || provider == "mx" || provider == "mxplayer" {
-		if p, ok := s.providers["mx"]; ok {
+	// For MXPlayer, resolve direct CloudFront CDN stream ONLY
+	if desktopProv == "desktop_mx" || provKey == "mx" || provKey == "mxplayer" {
+		var p provider.Provider
+		if pr, ok := s.providers[desktopProv]; ok {
+			p = pr
+		} else if pr, ok := s.providers[provKey]; ok {
+			p = pr
+		} else if pr, ok := s.providers["mx"]; ok {
+			p = pr
+		}
+		if p != nil {
 			res, err := p.Resolve(ctx, id, title)
 			if err == nil && res != nil && len(res.Sources) > 0 {
 				for _, src := range res.Sources {
@@ -1196,11 +1204,9 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 						},
 					})
 				}
-				if len(streams) > 0 {
-					return streams
-				}
 			}
 		}
+		return streams
 	}
 
 	// Collect subtitles (NetMirror upstream VTT)

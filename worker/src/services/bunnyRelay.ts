@@ -69,6 +69,22 @@ export async function maskAndAccelerateStreams(
       const parsedUrl = new URL(stream.url);
       const pathname = parsedUrl.pathname;
 
+      // Direct CDN sources (e.g. MXPlayer CloudFront) must NOT be rewritten through Edge Worker
+      if (
+        stream.sourceName === 'MXPlayer CDN' ||
+        parsedUrl.hostname.includes('cloudfront.net') ||
+        parsedUrl.hostname.includes('mxplayer.in')
+      ) {
+        securedStreams.push({
+          ...stream,
+          behaviorHints: {
+            ...stream.behaviorHints,
+            notWebReady: false
+          }
+        });
+        continue;
+      }
+
       // For HLS playlists (.m3u8), route via the Cloudflare Edge Worker gateway (backend.hprime.xyz).
       // The child playlist dynamically references MPEG-TS segments accelerated and cached by Bunny CDN.
       // Routing .m3u8 playlists through Bunny CDN causes static path cache collisions on variants.

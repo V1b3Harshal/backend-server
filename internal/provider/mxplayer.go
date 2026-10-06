@@ -307,8 +307,14 @@ func (p *MXPlayerProvider) GetDetails(ctx context.Context, id string) (*core.Med
 
 // Resolve returns the direct CloudFront CDN stream for the given item ID.
 func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
+	cleanID := strings.TrimPrefix(id, "cnc_")
+	cleanID = strings.TrimPrefix(cleanID, "mx_")
+
 	// 1. Check local cache
-	cached := p.getCache(id)
+	cached := p.getCache(cleanID)
+	if cached == nil {
+		cached = p.getCache(id)
+	}
 	if cached != nil && cached.Stream != nil {
 		sources := p.extractStreamSources(cached.Stream)
 		if len(sources) > 0 {
@@ -321,7 +327,7 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 		items, err := p.Search(ctx, title)
 		if err == nil {
 			for _, item := range items {
-				if item.ID == id || strings.EqualFold(item.Title, title) {
+				if item.ID == cleanID || item.ID == id || strings.EqualFold(item.Title, title) {
 					if c := p.getCache(item.ID); c != nil && c.Stream != nil {
 						sources := p.extractStreamSources(c.Stream)
 						if len(sources) > 0 {
@@ -334,7 +340,10 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	}
 
 	// 3. Fallback: Try direct browseItem API if movie ID
-	directItem, err := p.fetchBrowseItem(ctx, id)
+	directItem, err := p.fetchBrowseItem(ctx, cleanID)
+	if err != nil && cleanID != id {
+		directItem, err = p.fetchBrowseItem(ctx, id)
+	}
 	if err == nil && directItem != nil && directItem.Stream != nil {
 		p.putCache(directItem.ID, directItem, 30*time.Minute)
 		sources := p.extractStreamSources(directItem.Stream)

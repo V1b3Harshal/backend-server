@@ -327,7 +327,14 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
 
       if (cached && cached.streams_json) {
         const parsed = JSON.parse(cached.streams_json) as StremioStreamsResponse;
-        if (Array.isArray(parsed.streams) && parsed.streams.length > 0) {
+        const hasBrokenMxRelay = parsed.streams?.some(
+          s => s.url?.includes('provider=desktop_mx') && s.url?.includes('/v1/hls/')
+        );
+        if (hasBrokenMxRelay) {
+          c.executionCtx?.waitUntil(
+            c.env.DB.prepare('DELETE FROM stream_cache WHERE cache_key = ?').bind(cacheKey).run()
+          );
+        } else if (Array.isArray(parsed.streams) && parsed.streams.length > 0) {
           if (cached.expires_at > Date.now()) {
             streamsResp = parsed;
           } else {
