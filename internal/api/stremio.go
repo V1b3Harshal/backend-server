@@ -49,6 +49,7 @@ type StremioStream struct {
 	Title         string            `json:"title"`
 	URL           string            `json:"url"`
 	SourceName    string            `json:"sourceName,omitempty"`
+	Group         string            `json:"group,omitempty"`
 	BehaviorHints map[string]any    `json:"behaviorHints,omitempty"`
 	Subtitles     []StremioSubtitle `json:"subtitles,omitempty"`
 }
@@ -1191,13 +1192,40 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 			res, err := p.Resolve(ctx, id, title)
 			if err == nil && res != nil && len(res.Sources) > 0 {
 				for _, src := range res.Sources {
+					base := src.URL
+					if idx := strings.LastIndex(src.URL, "/"); idx != -1 {
+						base = src.URL[:idx+1]
+					}
+					audioURL := ""
+					if strings.Contains(src.URL, "h264_") && !strings.HasSuffix(src.URL, "h264_high.m3u8") {
+						audioURL = base + "audio_128000_0_96.m3u8"
+					}
+					behaviorHints := map[string]any{
+						"notWebReady": false,
+						"group":       "HPrime [MX Player]",
+						"proxyHeaders": map[string]any{
+							"request": map[string]string{
+								"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+								"Referer":    "https://www.mxplayer.in/",
+							},
+						},
+					}
+					if audioURL != "" {
+						behaviorHints["audioUrl"] = audioURL
+					}
 					streams = append(streams, StremioStream{
-						Name:       fmt.Sprintf("%s • %s", provDisplayName, src.Quality),
-						Title:      fmt.Sprintf("⚡ %s • %s\n%s • High Speed Direct CDN", provDisplayName, src.Quality, title),
-						URL:        src.URL,
-						SourceName: "MXPlayer CDN",
-						BehaviorHints: map[string]any{
-							"notWebReady": false,
+						Name:          fmt.Sprintf("HPrime [MX Player] • %s", src.Quality),
+						Title:         fmt.Sprintf("⚡ HPrime [MX Player] • %s\n%s • Full HD • Direct CDN", src.Quality, title),
+						URL:           src.URL,
+						SourceName:    "MXPlayer CDN",
+						Group:         "HPrime [MX Player]",
+						BehaviorHints: behaviorHints,
+						Subtitles: []StremioSubtitle{
+							{
+								ID:   "en",
+								Lang: "English",
+								URL:  base + "subtitle_eng.m3u8",
+							},
 						},
 					})
 				}

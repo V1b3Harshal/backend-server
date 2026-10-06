@@ -370,7 +370,7 @@ func (p *MXPlayerProvider) fetchDirectStreamPage(ctx context.Context, id, shareU
 		if err != nil {
 			continue
 		}
-		bodyStr := string(body)
+		bodyStr := strings.ReplaceAll(string(body), `\/`, `/`)
 		if m := directCloudFrontRegex.FindString(bodyStr); m != "" {
 			docTitle := ""
 			if tm := directTitleRegex.FindStringSubmatch(bodyStr); len(tm) >= 2 {
@@ -383,15 +383,40 @@ func (p *MXPlayerProvider) fetchDirectStreamPage(ctx context.Context, id, shareU
 }
 
 func (p *MXPlayerProvider) extractDirectSources(hlsHighURL string) []core.StreamSource {
+	base := hlsHighURL
+	if idx := strings.LastIndex(hlsHighURL, "/"); idx != -1 {
+		base = hlsHighURL[:idx+1]
+	}
+
+	headers := map[string]string{
+		"User-Agent": mxDefaultUA,
+		"Referer":    p.baseURL + "/",
+	}
+
 	return []core.StreamSource{
 		{
 			Quality: "1080p",
+			URL:     base + "h264_1080_high_5800k.m3u8",
+			Type:    "hls",
+			Headers: headers,
+		},
+		{
+			Quality: "720p",
+			URL:     base + "h264_720_high_3000k.m3u8",
+			Type:    "hls",
+			Headers: headers,
+		},
+		{
+			Quality: "480p",
+			URL:     base + "h264_480_high_1750k.m3u8",
+			Type:    "hls",
+			Headers: headers,
+		},
+		{
+			Quality: "Auto (Adaptive)",
 			URL:     hlsHighURL,
 			Type:    "hls",
-			Headers: map[string]string{
-				"User-Agent": mxDefaultUA,
-				"Referer":    p.baseURL + "/",
-			},
+			Headers: headers,
 		},
 	}
 }

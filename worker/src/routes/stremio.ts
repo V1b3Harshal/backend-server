@@ -369,15 +369,20 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
     // If IMDB ID, query Cinemeta first for canonical clean title
     if (id.startsWith('tt')) {
       try {
-        const cmRes = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${id.split(':')[0]}.json`);
+        const cmRes = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${id.split(':')[0]}.json`, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept': 'application/json',
+          },
+        });
         if (cmRes.ok) {
           const cmData = await cmRes.json() as any;
           if (cmData?.meta?.name) {
             titleForSearch = cmData.meta.name.trim();
           }
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[Edge MX] Cinemeta title lookup error:', err);
       }
     }
 
@@ -388,7 +393,7 @@ stremioRouter.get('/stream/:type/:id', async (c) => {
         const lines = raw.split('\n');
         for (const line of lines) {
           const clean = line.replace(/⚡|📱|🛡️|HPrime|\[.*?\]|•|Full HD|HD|SD|Multi-Audio|Direct CDN|Fast Buffer|Data Saver|Mobile Relay|&.*$/gi, '').trim();
-          if (clean && clean.length > 2 && !clean.toLowerCase().includes('http')) {
+          if (clean && clean.length > 2 && !clean.toLowerCase().includes('http') && !/^(1080p|720p|480p|4k|2160p|auto)$/i.test(clean)) {
             titleForSearch = clean.split('•')[0].trim();
             break;
           }

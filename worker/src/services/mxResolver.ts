@@ -51,14 +51,6 @@ async function fetchStreamFromDetailPage(id: string): Promise<{ url: string; tit
     }
   }
 
-  // Fallback: If it's a 32-character hex ID, construct standard CloudFront HLS path directly
-  if (/^[a-f0-9]{32}$/i.test(id)) {
-    return {
-      url: `https://d3sgzbosmwirao.cloudfront.net/video/${id}/4/hls/h264_high.m3u8`,
-      title: '',
-    };
-  }
-
   return { url: '', title: '' };
 }
 
@@ -81,15 +73,14 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
   // 2. If no stream yet and we have a title, search MXPlayer web API
   if (!streamUrl && resolvedTitle) {
     try {
-      const searchResp = await fetch(`https://api.mxplayer.in/v1/web/search/resultv2?query=${encodeURIComponent(resolvedTitle)}`, {
-        method: 'POST',
+      const searchUrl = `https://api.mxplayer.in/v1/web/search/result?query=${encodeURIComponent(resolvedTitle)}&filter=all`;
+      const searchResp = await fetch(searchUrl, {
+        method: 'GET',
         headers: {
           'User-Agent': MX_USER_AGENT,
-          'Content-Type': 'application/json',
           'Referer': 'https://www.mxplayer.in/',
           'Accept': 'application/json',
         },
-        body: JSON.stringify({}),
       });
 
       if (searchResp.ok) {

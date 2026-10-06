@@ -116,7 +116,7 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 	foundMX := false
 	for _, st := range strmResp.Streams {
 		t.Logf("Stream: %s -> %s", st.Name, st.URL)
-		if strings.Contains(st.Name, "MXPlayer") {
+		if strings.Contains(st.Name, "MX") || st.SourceName == "MXPlayer CDN" {
 			foundMX = true
 		}
 	}
