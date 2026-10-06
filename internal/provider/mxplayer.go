@@ -21,7 +21,7 @@ const (
 	mxDefaultAPIURL  = "https://api.mxplayer.in/v1/web"
 	mxDefaultCDNURL  = "https://d3sgzbosmwirao.cloudfront.net/"
 	mxDefaultImgURL  = "https://qqcdnpictest.mxplay.com/"
-	mxDefaultUA      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	mxDefaultUA      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 var (
@@ -142,6 +142,23 @@ func NewMXPlayerProvider(httpClient *http.Client, customBaseURL, customApiURL, c
 	}
 }
 
+func (p *MXPlayerProvider) setMXHeaders(req *http.Request, isPost bool) {
+	req.Header.Set("User-Agent", mxDefaultUA)
+	req.Header.Set("Referer", p.baseURL+"/")
+	req.Header.Set("Origin", p.baseURL)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8,hi;q=0.7")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Site", "same-site")
+	req.Header.Set("sec-ch-ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
+	req.Header.Set("sec-ch-ua-mobile", "?0")
+	req.Header.Set("sec-ch-ua-platform", `"Windows"`)
+	if isPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+}
+
 func (p *MXPlayerProvider) Name() string {
 	return "MXPlayer"
 }
@@ -164,9 +181,7 @@ func (p *MXPlayerProvider) Search(ctx context.Context, query string) ([]core.Sea
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", mxDefaultUA)
-	req.Header.Set("Referer", p.baseURL+"/")
+	p.setMXHeaders(req, true)
 
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -332,8 +347,7 @@ func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, err
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", mxDefaultUA)
-		req.Header.Set("Referer", p.baseURL+"/")
+		p.setMXHeaders(req, false)
 
 		resp, err := p.client.Do(req)
 		if err != nil {
@@ -398,8 +412,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 	colURL := fmt.Sprintf("%s/detail/collection?type=tvshow&id=%s", p.apiURL, showID)
 	reqCol, err := http.NewRequestWithContext(ctx, "GET", colURL, nil)
 	if err == nil {
-		reqCol.Header.Set("User-Agent", mxDefaultUA)
-		reqCol.Header.Set("Referer", p.baseURL+"/")
+		p.setMXHeaders(reqCol, false)
 		if respCol, err := p.client.Do(reqCol); err == nil {
 			bodyCol, _ := io.ReadAll(respCol.Body)
 			respCol.Body.Close()
@@ -433,7 +446,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 		webURL := p.baseURL + "/" + strings.TrimPrefix(shareURL, "/")
 		req, err := http.NewRequestWithContext(ctx, "GET", webURL, nil)
 		if err == nil {
-			req.Header.Set("User-Agent", mxDefaultUA)
+			p.setMXHeaders(req, false)
 			resp, err := p.client.Do(req)
 			if err == nil {
 				body, _ := io.ReadAll(resp.Body)
@@ -476,8 +489,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", mxDefaultUA)
-		req.Header.Set("Referer", p.baseURL+"/")
+		p.setMXHeaders(req, false)
 
 		resp, err := p.client.Do(req)
 		if err != nil {
@@ -520,8 +532,7 @@ func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxI
 	itemURL := fmt.Sprintf("%s/detail/browseItem?type=1&id=%s", p.apiURL, id)
 	req, err := http.NewRequestWithContext(ctx, "GET", itemURL, nil)
 	if err == nil {
-		req.Header.Set("User-Agent", mxDefaultUA)
-		req.Header.Set("Referer", p.baseURL+"/")
+		p.setMXHeaders(req, false)
 		resp, err := p.client.Do(req)
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
@@ -537,8 +548,7 @@ func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxI
 	seriesURL := fmt.Sprintf("%s/detail/browseItem?type=2&id=%s", p.apiURL, id)
 	req2, err := http.NewRequestWithContext(ctx, "GET", seriesURL, nil)
 	if err == nil {
-		req2.Header.Set("User-Agent", mxDefaultUA)
-		req2.Header.Set("Referer", p.baseURL+"/")
+		p.setMXHeaders(req2, false)
 		resp2, err := p.client.Do(req2)
 		if err == nil {
 			body2, _ := io.ReadAll(resp2.Body)
