@@ -50,4 +50,14 @@ func TestMXPlayerProvider_SearchAndResolve(t *testing.T) {
 		t.Fatalf("Expected valid stream source URL for Thappad, got %+v", res)
 	}
 	t.Logf("Resolved Thappad stream: Quality=%s URL=%s", res.Sources[0].Quality, res.Sources[0].URL)
+
+	// Test GetFeed
+	feed, err := p.GetFeed(ctx)
+	if err != nil {
+		t.Fatalf("GetFeed failed: %v", err)
+	}
+	t.Logf("GetFeed returned %d sections", len(feed.Sections))
+	for _, sec := range feed.Sections {
+		t.Logf("Feed Section: Title=%s, Items=%d", sec.Title, len(sec.Items))
+	}
 }

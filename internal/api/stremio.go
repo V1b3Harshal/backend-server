@@ -412,6 +412,14 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 
+						// If item comes from series feed/category or title implies shows, treat as series
+						if !isSeries && (strings.Contains(strings.ToLower(cand.secTitle), "show") ||
+							strings.Contains(strings.ToLower(cand.secTitle), "series") ||
+							strings.Contains(strings.ToLower(cand.secTitle), "tv") ||
+							mtype == "series") {
+							isSeries = true
+						}
+
 						// Discard series from movie catalog and movies from series catalog
 						if isMovieCat && isSeries {
 							return

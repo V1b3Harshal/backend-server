@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"cncverse-service/internal/provider"
 )
 
 func TestStremioManifestAndCatalogs(t *testing.T) {
@@ -80,7 +82,25 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 		t.Fatalf("expected korean metas to be populated, got: %v", krResp.Metas)
 	}
 
-	// 4. Test Nuvio Collections
+	// 4. Test MXPlayer Catalog
+	mxProvider := provider.NewMXPlayerProvider(nil, "", "", "", "")
+	s.providers = map[string]provider.Provider{
+		"desktop_mx": mxProvider,
+		"mx":         mxProvider,
+	}
+	mxReq := httptest.NewRequest("GET", "/catalog/series/mxplayer.json", nil)
+	mxW := httptest.NewRecorder()
+	s.HandleStremioCatalog(mxW, mxReq)
+	if mxW.Code != http.StatusOK {
+		t.Fatalf("mxplayer catalog failed with status %d", mxW.Code)
+	}
+	var mxResp StremioCatalogResponse
+	if err := json.Unmarshal(mxW.Body.Bytes(), &mxResp); err != nil {
+		t.Fatalf("expected valid mxplayer catalog response, got: %v", err)
+	}
+	t.Logf("mxplayer series catalog returned %d metas", len(mxResp.Metas))
+
+	// 5. Test Nuvio Collections
 	colReq := httptest.NewRequest("GET", "/collections.json", nil)
 	colW := httptest.NewRecorder()
 	s.HandleNuvioCollections(colW, colReq)

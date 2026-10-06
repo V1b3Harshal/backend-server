@@ -516,32 +516,38 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 }
 
 func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxItem, error) {
+	// Try movie first (type=1)
 	itemURL := fmt.Sprintf("%s/detail/browseItem?type=1&id=%s", p.apiURL, id)
 	req, err := http.NewRequestWithContext(ctx, "GET", itemURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", mxDefaultUA)
-	req.Header.Set("Referer", p.baseURL+"/")
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		req.Header.Set("User-Agent", mxDefaultUA)
+		req.Header.Set("Referer", p.baseURL+"/")
+		resp, err := p.client.Do(req)
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			var bResp mxBrowseItemResponse
+			if err := json.Unmarshal(body, &bResp); err == nil && len(bResp.Items) > 0 {
+				return &bResp.Items[0], nil
+			}
+		}
 	}
 
-	var bResp mxBrowseItemResponse
-	if err := json.Unmarshal(body, &bResp); err != nil {
-		return nil, err
-	}
-
-	if len(bResp.Items) > 0 {
-		return &bResp.Items[0], nil
+	// Try series (type=2)
+	seriesURL := fmt.Sprintf("%s/detail/browseItem?type=2&id=%s", p.apiURL, id)
+	req2, err := http.NewRequestWithContext(ctx, "GET", seriesURL, nil)
+	if err == nil {
+		req2.Header.Set("User-Agent", mxDefaultUA)
+		req2.Header.Set("Referer", p.baseURL+"/")
+		resp2, err := p.client.Do(req2)
+		if err == nil {
+			body2, _ := io.ReadAll(resp2.Body)
+			resp2.Body.Close()
+			var bResp2 mxBrowseItemResponse
+			if err := json.Unmarshal(body2, &bResp2); err == nil && len(bResp2.Items) > 0 {
+				return &bResp2.Items[0], nil
+			}
+		}
 	}
 
 	return nil, fmt.Errorf("item not found")
