@@ -261,7 +261,7 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
 
-	// 1. Handle provider-specific catalogs (netflix, prime, hotstar)
+	// 1. Handle provider-specific catalogs (netflix, prime, hotstar, mxplayer)
 	provKey := ""
 	switch catalogID {
 	case "netflix", "nf":
@@ -270,6 +270,8 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 		provKey = "desktop_pv"
 	case "hotstar", "hs":
 		provKey = "desktop_hs"
+	case "mxplayer", "mx":
+		provKey = "desktop_mx"
 	}
 
 	searchQuery := ""
@@ -865,6 +867,12 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 		} else if strings.HasPrefix(cleanID, "dp_") {
 			cleanID = strings.TrimPrefix(cleanID, "dp_")
 			defaultProv = "desktop_dp"
+		} else if strings.HasPrefix(cleanID, "mx_") {
+			cleanID = strings.TrimPrefix(cleanID, "mx_")
+			defaultProv = "desktop_mx"
+		} else if len(cleanID) == 32 {
+			// 32-char hex hash is characteristic of MXPlayer IDs
+			defaultProv = "desktop_mx"
 		} else {
 			isNumeric := true
 			for _, ch := range cleanID {
@@ -962,7 +970,7 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Search upstream for matching title across providers concurrently
-		provKeys := []string{"desktop_nf", "desktop_pv", "desktop_hs"}
+		provKeys := []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_mx"}
 		type provResult struct {
 			provKey string
 			streams []StremioStream
@@ -1094,6 +1102,30 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		provDisplayName = "HPrime [Prime]"
 	case "desktop_hs", "desktop_dp":
 		provDisplayName = "HPrime [Hotstar]"
+	case "desktop_mx", "mx", "mxplayer":
+		provDisplayName = "HPrime [MXPlayer]"
+	}
+
+	// For MXPlayer, resolve direct CloudFront CDN stream
+	if desktopProv == "desktop_mx" || provider == "mx" || provider == "mxplayer" {
+		if p, ok := s.providers["mx"]; ok {
+			res, err := p.Resolve(ctx, id, title)
+			if err == nil && res != nil && len(res.Sources) > 0 {
+				for _, src := range res.Sources {
+					streams = append(streams, StremioStream{
+						Name:  fmt.Sprintf("%s • %s", provDisplayName, src.Quality),
+						Title: fmt.Sprintf("⚡ %s • %s\n%s • CloudFront Direct CDN", provDisplayName, src.Quality, title),
+						URL:   src.URL,
+						BehaviorHints: map[string]any{
+							"notWebReady": false,
+						},
+					})
+				}
+				if len(streams) > 0 {
+					return streams
+				}
+			}
+		}
 	}
 
 	// Collect subtitles (NetMirror upstream VTT)

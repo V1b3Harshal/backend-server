@@ -99,6 +99,9 @@ func main() {
 	pvDesktop := provider.NewDesktopProvider("PrimeVideo", "pv", cfg.MainURL, "/mobile/pv/search.php?s=", "/mobile/pv/post.php?id=", "/mobile/pv/episodes.php?s=", resolver, httpClient, sessionMgr)
 	dpDesktop := provider.NewDesktopProvider("Disney", "hs", cfg.MainURL, "/mobile/hs/search.php?s=", "/mobile/hs/post.php?id=", "/mobile/hs/episodes.php?s=", resolver, httpClient, sessionMgr)
 
+	// 3. MXPlayer Provider (Direct CDN & Catalog)
+	mxPlayer := provider.NewMXPlayerProvider(nil)
+
 	provMap := map[string]provider.Provider{
 		// Mobile Aliases
 		"nf":          nfMobile,
@@ -119,6 +122,11 @@ func main() {
 		"primevideo": pvDesktop,
 		"desktop_dp": dpDesktop,
 		"disney":     dpDesktop,
+
+		// MXPlayer Aliases
+		"mx":         mxPlayer,
+		"mxplayer":   mxPlayer,
+		"desktop_mx": mxPlayer,
 	}
 
 	server := api.NewServer(provMap, sessionMgr, resolver, cfg.MainURL)

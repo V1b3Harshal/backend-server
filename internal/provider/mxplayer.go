@@ -1,0 +1,587 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"cncverse-service/internal/core"
+)
+
+const (
+	mxDefaultBaseURL = "https://www.mxplayer.in"
+	mxDefaultAPIURL  = "https://api.mxplayer.in/v1/web"
+	mxDefaultCDNURL  = "https://d3sgzbosmwirao.cloudfront.net/"
+	mxDefaultImgURL  = "https://qqcdnpictest.mxplay.com/"
+	mxDefaultUA      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+var (
+	seasonAPIRegex = regexp.MustCompile(`detail/tab/(?:aroundcurrent)?episodes\?type=season&id=([a-f0-9]+)`)
+	seasonObjRegex = regexp.MustCompile(`"id":"([a-f0-9]{32})"[^}]*"type":"season"|"type":"season"[^}]*"id":"([a-f0-9]{32})"`)
+)
+
+// MXPlayerProvider implements the Provider interface for Amazon MX Player.
+type MXPlayerProvider struct {
+	client  *http.Client
+	baseURL string
+	apiURL  string
+	cdnURL  string
+	imgURL  string
+
+	cacheMu sync.RWMutex
+	cache   map[string]*mxCachedItem
+}
+
+type mxCachedItem struct {
+	item      *mxItem
+	expiresAt time.Time
+}
+
+// MXPlayer API Data Structures
+
+type mxSearchResponse struct {
+	Sections []struct {
+		Items []mxItem `json:"items"`
+	} `json:"sections"`
+}
+
+type mxEpisodesResponse struct {
+	Items []mxItem `json:"items"`
+}
+
+type mxBrowseItemResponse struct {
+	Items []mxItem `json:"items"`
+}
+
+type mxItem struct {
+	ID          string        `json:"id"`
+	Title       string        `json:"title"`
+	Type        string        `json:"type"` // "movie", "tvshow", "episode"
+	ReleaseDate string        `json:"releaseDate"`
+	Description string        `json:"description"`
+	Sequence    int           `json:"sequence"`
+	ShareURL    string        `json:"shareUrl"`
+	ImageInfo   []mxImageInfo `json:"imageInfo"`
+	Stream      *mxStream     `json:"stream"`
+}
+
+type mxImageInfo struct {
+	URL   string `json:"url"`
+	Type  string `json:"type"`
+	Style string `json:"style"`
+}
+
+type mxStream struct {
+	Provider   string          `json:"provider"`
+	Dash       *mxStreamFormat `json:"dash"`
+	Hls        *mxStreamFormat `json:"hls"`
+	ThirdParty *mxThirdParty   `json:"thirdParty"`
+	Mxplay     *mxMxplayStream `json:"mxplay"`
+}
+
+type mxStreamFormat struct {
+	High string `json:"high"`
+	Main string `json:"main"`
+	Base string `json:"base"`
+}
+
+type mxThirdParty struct {
+	HlsURL  string `json:"hlsUrl"`
+	DashURL string `json:"dashUrl"`
+}
+
+type mxMxplayStream struct {
+	Hls  *mxStreamFormat `json:"hls"`
+	Dash *mxStreamFormat `json:"dash"`
+}
+
+// NewMXPlayerProvider creates a new MXPlayer provider.
+func NewMXPlayerProvider(httpClient *http.Client) *MXPlayerProvider {
+	if httpClient == nil {
+		httpClient = &http.Client{
+			Timeout: 20 * time.Second,
+		}
+	}
+	return &MXPlayerProvider{
+		client:  httpClient,
+		baseURL: mxDefaultBaseURL,
+		apiURL:  mxDefaultAPIURL,
+		cdnURL:  mxDefaultCDNURL,
+		imgURL:  mxDefaultImgURL,
+		cache:   make(map[string]*mxCachedItem),
+	}
+}
+
+func (p *MXPlayerProvider) Name() string {
+	return "MXPlayer"
+}
+
+func (p *MXPlayerProvider) OTT() string {
+	return "mx"
+}
+
+// Search queries MXPlayer search API and returns formatted items.
+func (p *MXPlayerProvider) Search(ctx context.Context, query string) ([]core.SearchItem, error) {
+	cleanQuery := strings.TrimSpace(query)
+	if cleanQuery == "" {
+		return nil, nil
+	}
+
+	searchURL := fmt.Sprintf("%s/search/resultv2?query=%s&device-density=2&platform=com.mxplay.desktop&content-languages=hi,en",
+		p.apiURL, url.QueryEscape(cleanQuery))
+
+	req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewBuffer([]byte("{}")))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", mxDefaultUA)
+	req.Header.Set("Referer", p.baseURL+"/")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("mxplayer search request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mxplayer search returned status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	var searchResp mxSearchResponse
+	if err := json.Unmarshal(body, &searchResp); err != nil {
+		return nil, fmt.Errorf("failed to parse mxplayer search response: %w", err)
+	}
+
+	var results []core.SearchItem
+	seen := make(map[string]bool)
+
+	for _, sec := range searchResp.Sections {
+		for _, it := range sec.Items {
+			if it.ID == "" || seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+
+			// Cache item for fast details and stream resolution
+			p.putCache(it.ID, &it, 30*time.Minute)
+
+			itemType := "movie"
+			if it.Type == "tvshow" || it.Type == "series" {
+				itemType = "series"
+			} else if it.Type == "episode" {
+				itemType = "episode"
+			}
+
+			posterURL := p.extractPoster(it.ImageInfo)
+
+			results = append(results, core.SearchItem{
+				ID:        it.ID,
+				Title:     it.Title,
+				Provider:  p.Name(),
+				Type:      itemType,
+				PosterURL: posterURL,
+			})
+		}
+	}
+
+	return results, nil
+}
+
+// GetDetails fetches full metadata for movies or series episodes.
+func (p *MXPlayerProvider) GetDetails(ctx context.Context, id string) (*core.MediaDetails, error) {
+	cached := p.getCache(id)
+	title := id
+	plot := ""
+	year := ""
+	shareURL := ""
+	isSeries := false
+
+	if cached != nil {
+		title = cached.Title
+		plot = cached.Description
+		shareURL = cached.ShareURL
+		if cached.ReleaseDate != "" && len(cached.ReleaseDate) >= 4 {
+			year = cached.ReleaseDate[:4]
+		}
+		if cached.Type == "tvshow" || cached.Type == "series" {
+			isSeries = true
+		}
+	}
+
+	details := &core.MediaDetails{
+		ID:       id,
+		Title:    title,
+		Provider: p.Name(),
+		Year:     year,
+		Plot:     plot,
+	}
+
+	// If series, fetch seasons and episode structure
+	if isSeries || shareURL != "" {
+		episodes, err := p.fetchSeriesEpisodes(ctx, id, shareURL)
+		if err == nil && len(episodes) > 0 {
+			details.Episodes = episodes
+		}
+	}
+
+	return details, nil
+}
+
+// Resolve returns the direct CloudFront CDN stream for the given item ID.
+func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
+	// 1. Check local cache
+	cached := p.getCache(id)
+	if cached != nil && cached.Stream != nil {
+		streamURL := p.extractStreamURL(cached.Stream)
+		if streamURL != "" {
+			return p.buildResolveResult(cached.Title, streamURL), nil
+		}
+	}
+
+	// 2. Fallback: Search by title if available
+	if title != "" {
+		items, err := p.Search(ctx, title)
+		if err == nil {
+			for _, item := range items {
+				if item.ID == id || strings.EqualFold(item.Title, title) {
+					if c := p.getCache(item.ID); c != nil && c.Stream != nil {
+						streamURL := p.extractStreamURL(c.Stream)
+						if streamURL != "" {
+							return p.buildResolveResult(c.Title, streamURL), nil
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Fallback: Try direct browseItem API if movie ID
+	directItem, err := p.fetchBrowseItem(ctx, id)
+	if err == nil && directItem != nil && directItem.Stream != nil {
+		p.putCache(directItem.ID, directItem, 30*time.Minute)
+		streamURL := p.extractStreamURL(directItem.Stream)
+		if streamURL != "" {
+			return p.buildResolveResult(directItem.Title, streamURL), nil
+		}
+	}
+
+	return nil, fmt.Errorf("no streams found on mxplayer for id '%s' title '%s'", id, title)
+}
+
+// GetFeed returns dynamic home catalog shelves from MXPlayer.
+func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, error) {
+	shelves := []struct {
+		title    string
+		genreID  string
+		itemType int
+	}{
+		{"Top MX Web Shows", "b413dff55bdad743c577a8bea3b65044", 2},
+		{"Action & Crime Thrillers", "2dd5daf25be5619543524f360c73c3d8", 2},
+		{"Bollywood Blockbusters", "", 1},
+	}
+
+	var sections []core.FeedSection
+
+	for _, shelf := range shelves {
+		feedURL := fmt.Sprintf("%s/detail/browseItem?&pageNum=1&pageSize=20&isCustomized=true&type=%d", p.apiURL, shelf.itemType)
+		if shelf.genreID != "" {
+			feedURL += fmt.Sprintf("&genreFilterIds=%s", shelf.genreID)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", mxDefaultUA)
+		req.Header.Set("Referer", p.baseURL+"/")
+
+		resp, err := p.client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		var bResp mxBrowseItemResponse
+		if err := json.Unmarshal(body, &bResp); err != nil {
+			continue
+		}
+
+		var items []core.SearchItem
+		for _, it := range bResp.Items {
+			if it.ID == "" {
+				continue
+			}
+			p.putCache(it.ID, &it, 30*time.Minute)
+
+			itemType := "movie"
+			if it.Type == "tvshow" || it.Type == "series" {
+				itemType = "series"
+			}
+			items = append(items, core.SearchItem{
+				ID:        it.ID,
+				Title:     it.Title,
+				Provider:  p.Name(),
+				Type:      itemType,
+				PosterURL: p.extractPoster(it.ImageInfo),
+			})
+		}
+
+		if len(items) > 0 {
+			sections = append(sections, core.FeedSection{
+				Title: shelf.title,
+				Items: items,
+			})
+		}
+	}
+
+	var featured *core.SearchItem
+	if len(sections) > 0 && len(sections[0].Items) > 0 {
+		featured = &sections[0].Items[0]
+	}
+
+	return &core.FeedResponse{
+		Provider: p.Name(),
+		Featured: featured,
+		Sections: sections,
+	}, nil
+}
+
+// Internal Helpers
+
+func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shareURL string) ([]core.MediaEpisode, error) {
+	var seasonIDs []string
+	seenSeasons := make(map[string]bool)
+
+	// Fetch shareURL web page to extract season IDs
+	if shareURL != "" {
+		webURL := p.baseURL + "/" + strings.TrimPrefix(shareURL, "/")
+		req, err := http.NewRequestWithContext(ctx, "GET", webURL, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", mxDefaultUA)
+			resp, err := p.client.Do(req)
+			if err == nil {
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				bodyStr := string(body)
+
+				matches := seasonAPIRegex.FindAllStringSubmatch(bodyStr, -1)
+				for _, m := range matches {
+					if len(m) >= 2 && !seenSeasons[m[1]] {
+						seenSeasons[m[1]] = true
+						seasonIDs = append(seasonIDs, m[1])
+					}
+				}
+
+				objMatches := seasonObjRegex.FindAllStringSubmatch(bodyStr, -1)
+				for _, m := range objMatches {
+					idVal := m[1]
+					if idVal == "" && len(m) >= 3 {
+						idVal = m[2]
+					}
+					if idVal != "" && !seenSeasons[idVal] {
+						seenSeasons[idVal] = true
+						seasonIDs = append(seasonIDs, idVal)
+					}
+				}
+			}
+		}
+	}
+
+	if len(seasonIDs) == 0 {
+		// Fallback: Use showID as single season container
+		seasonIDs = append(seasonIDs, showID)
+	}
+
+	var allEpisodes []core.MediaEpisode
+	for sIdx, sID := range seasonIDs {
+		seasonNum := sIdx + 1
+		epURL := fmt.Sprintf("%s/detail/tab/tvshowepisodes?type=season&id=%s", p.apiURL, sID)
+		req, err := http.NewRequestWithContext(ctx, "GET", epURL, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", mxDefaultUA)
+		req.Header.Set("Referer", p.baseURL+"/")
+
+		resp, err := p.client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		var epResp mxEpisodesResponse
+		if err := json.Unmarshal(body, &epResp); err != nil {
+			continue
+		}
+
+		for _, ep := range epResp.Items {
+			if ep.ID == "" {
+				continue
+			}
+			p.putCache(ep.ID, &ep, 30*time.Minute)
+
+			epNum := ep.Sequence
+			if epNum <= 0 {
+				epNum = len(allEpisodes) + 1
+			}
+
+			allEpisodes = append(allEpisodes, core.MediaEpisode{
+				ID:      ep.ID,
+				Title:   ep.Title,
+				Season:  seasonNum,
+				Episode: epNum,
+			})
+		}
+	}
+
+	return allEpisodes, nil
+}
+
+func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxItem, error) {
+	itemURL := fmt.Sprintf("%s/detail/browseItem?type=1&id=%s", p.apiURL, id)
+	req, err := http.NewRequestWithContext(ctx, "GET", itemURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", mxDefaultUA)
+	req.Header.Set("Referer", p.baseURL+"/")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	var bResp mxBrowseItemResponse
+	if err := json.Unmarshal(body, &bResp); err != nil {
+		return nil, err
+	}
+
+	if len(bResp.Items) > 0 {
+		return &bResp.Items[0], nil
+	}
+
+	return nil, fmt.Errorf("item not found")
+}
+
+func (p *MXPlayerProvider) extractPoster(imgInfo []mxImageInfo) string {
+	for _, img := range imgInfo {
+		if img.URL != "" {
+			if strings.HasPrefix(img.URL, "http://") || strings.HasPrefix(img.URL, "https://") {
+				return img.URL
+			}
+			return p.imgURL + strings.TrimPrefix(img.URL, "/")
+		}
+	}
+	return ""
+}
+
+func (p *MXPlayerProvider) extractStreamURL(s *mxStream) string {
+	if s == nil {
+		return ""
+	}
+	// 1. ThirdParty HLS
+	if s.ThirdParty != nil && s.ThirdParty.HlsURL != "" {
+		return p.formatStreamURL(s.ThirdParty.HlsURL)
+	}
+	// 2. Direct HLS
+	if s.Hls != nil {
+		if s.Hls.High != "" {
+			return p.formatStreamURL(s.Hls.High)
+		}
+		if s.Hls.Main != "" {
+			return p.formatStreamURL(s.Hls.Main)
+		}
+		if s.Hls.Base != "" {
+			return p.formatStreamURL(s.Hls.Base)
+		}
+	}
+	// 3. Mxplay HLS
+	if s.Mxplay != nil && s.Mxplay.Hls != nil {
+		if s.Mxplay.Hls.High != "" {
+			return p.formatStreamURL(s.Mxplay.Hls.High)
+		}
+		if s.Mxplay.Hls.Main != "" {
+			return p.formatStreamURL(s.Mxplay.Hls.Main)
+		}
+	}
+	// 4. Fallback: ThirdParty DASH
+	if s.ThirdParty != nil && s.ThirdParty.DashURL != "" {
+		return p.formatStreamURL(s.ThirdParty.DashURL)
+	}
+	return ""
+}
+
+func (p *MXPlayerProvider) formatStreamURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	return p.cdnURL + strings.TrimPrefix(raw, "/")
+}
+
+func (p *MXPlayerProvider) buildResolveResult(title, streamURL string) *core.ResolveResult {
+	return &core.ResolveResult{
+		Title:    title,
+		Provider: p.Name(),
+		Sources: []core.StreamSource{
+			{
+				Quality: "1080p",
+				URL:     streamURL,
+				Type:    "hls",
+				Headers: map[string]string{
+					"User-Agent": mxDefaultUA,
+					"Referer":    p.baseURL + "/",
+				},
+			},
+		},
+	}
+}
+
+func (p *MXPlayerProvider) getCache(id string) *mxItem {
+	p.cacheMu.RLock()
+	defer p.cacheMu.RUnlock()
+
+	item, ok := p.cache[id]
+	if !ok || time.Now().After(item.expiresAt) {
+		return nil
+	}
+	return item.item
+}
+
+func (p *MXPlayerProvider) putCache(id string, it *mxItem, ttl time.Duration) {
+	if id == "" || it == nil {
+		return
+	}
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	p.cache[id] = &mxCachedItem{
+		item:      it,
+		expiresAt: time.Now().Add(ttl),
+	}
+}

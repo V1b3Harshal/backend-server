@@ -141,6 +141,14 @@ const DEFAULT_HOME_FEED: SduiHomeFeed = {
       style: 'PORTRAIT',
       enabled: true,
     },
+    {
+      id: 'shelf_mx_series',
+      title: 'MX Originals & Web Series',
+      catalog_id: 'mxplayer',
+      type: 'series',
+      style: 'PORTRAIT',
+      enabled: true,
+    },
   ],
 };
 
