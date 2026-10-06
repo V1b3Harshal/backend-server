@@ -198,8 +198,9 @@ func (p *MXPlayerProvider) Search(ctx context.Context, query string) ([]core.Sea
 			}
 			seen[it.ID] = true
 
-			// Cache item for fast details and stream resolution
-			p.putCache(it.ID, &it, 30*time.Minute)
+			// Cache item copy for fast details and stream resolution
+			itemCopy := it
+			p.putCache(it.ID, &itemCopy, 30*time.Minute)
 
 			itemType := "movie"
 			if it.Type == "tvshow" || it.Type == "series" {
@@ -232,10 +233,12 @@ func (p *MXPlayerProvider) GetDetails(ctx context.Context, id string) (*core.Med
 	shareURL := ""
 	isSeries := false
 
+	posterURL := ""
 	if cached != nil {
 		title = cached.Title
 		plot = cached.Description
 		shareURL = cached.ShareURL
+		posterURL = p.extractPoster(cached.ImageInfo)
 		if cached.ReleaseDate != "" && len(cached.ReleaseDate) >= 4 {
 			year = cached.ReleaseDate[:4]
 		}
@@ -245,11 +248,12 @@ func (p *MXPlayerProvider) GetDetails(ctx context.Context, id string) (*core.Med
 	}
 
 	details := &core.MediaDetails{
-		ID:       id,
-		Title:    title,
-		Provider: p.Name(),
-		Year:     year,
-		Plot:     plot,
+		ID:        id,
+		Title:     title,
+		Provider:  p.Name(),
+		Year:      year,
+		Plot:      plot,
+		PosterURL: posterURL,
 	}
 
 	// If series, fetch seasons and episode structure
@@ -348,7 +352,8 @@ func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, err
 			if it.ID == "" {
 				continue
 			}
-			p.putCache(it.ID, &it, 30*time.Minute)
+			itemCopy := it
+			p.putCache(it.ID, &itemCopy, 30*time.Minute)
 
 			itemType := "movie"
 			if it.Type == "tvshow" || it.Type == "series" {
@@ -389,8 +394,42 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 	var seasonIDs []string
 	seenSeasons := make(map[string]bool)
 
-	// Fetch shareURL web page to extract season IDs
-	if shareURL != "" {
+	// 1. First query direct collection API for showID: /detail/collection?type=tvshow&id={showID}
+	colURL := fmt.Sprintf("%s/detail/collection?type=tvshow&id=%s", p.apiURL, showID)
+	reqCol, err := http.NewRequestWithContext(ctx, "GET", colURL, nil)
+	if err == nil {
+		reqCol.Header.Set("User-Agent", mxDefaultUA)
+		reqCol.Header.Set("Referer", p.baseURL+"/")
+		if respCol, err := p.client.Do(reqCol); err == nil {
+			bodyCol, _ := io.ReadAll(respCol.Body)
+			respCol.Body.Close()
+
+			var cResp struct {
+				Tabs []struct {
+					Type       string `json:"type"`
+					Containers []struct {
+						ID   string `json:"id"`
+						Type string `json:"type"`
+					} `json:"containers"`
+				} `json:"tabs"`
+			}
+			if err := json.Unmarshal(bodyCol, &cResp); err == nil {
+				for _, tab := range cResp.Tabs {
+					if strings.Contains(tab.Type, "episodes") {
+						for _, cont := range tab.Containers {
+							if cont.ID != "" && !seenSeasons[cont.ID] {
+								seenSeasons[cont.ID] = true
+								seasonIDs = append(seasonIDs, cont.ID)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Fetch shareURL web page if no seasons found yet
+	if len(seasonIDs) == 0 && shareURL != "" {
 		webURL := p.baseURL + "/" + strings.TrimPrefix(shareURL, "/")
 		req, err := http.NewRequestWithContext(ctx, "GET", webURL, nil)
 		if err == nil {
@@ -456,7 +495,8 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 			if ep.ID == "" {
 				continue
 			}
-			p.putCache(ep.ID, &ep, 30*time.Minute)
+			epCopy := ep
+			p.putCache(ep.ID, &epCopy, 30*time.Minute)
 
 			epNum := ep.Sequence
 			if epNum <= 0 {

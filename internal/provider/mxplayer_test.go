@@ -34,4 +34,20 @@ func TestMXPlayerProvider_SearchAndResolve(t *testing.T) {
 		t.Fatalf("GetDetails failed: %v", err)
 	}
 	t.Logf("Details for %s: Title=%s, Episodes=%d", results[0].ID, details.Title, len(details.Episodes))
+
+	// Test Resolve Thappad
+	thappadResults, err := p.Search(ctx, "Thappad")
+	if err != nil || len(thappadResults) == 0 {
+		t.Fatalf("Search Thappad failed: %v", err)
+	}
+	t.Logf("Found %d results for Thappad: ID=%s Title=%s", len(thappadResults), thappadResults[0].ID, thappadResults[0].Title)
+
+	res, err := p.Resolve(ctx, thappadResults[0].ID, thappadResults[0].Title)
+	if err != nil {
+		t.Fatalf("Resolve Thappad failed: %v", err)
+	}
+	if len(res.Sources) == 0 || res.Sources[0].URL == "" {
+		t.Fatalf("Expected valid stream source URL for Thappad, got %+v", res)
+	}
+	t.Logf("Resolved Thappad stream: Quality=%s URL=%s", res.Sources[0].Quality, res.Sources[0].URL)
 }

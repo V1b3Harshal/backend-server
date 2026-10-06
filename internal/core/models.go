@@ -95,13 +95,14 @@ type MediaEpisode struct {
 }
 
 type MediaDetails struct {
-	ID       string         `json:"id"`
-	Title    string         `json:"title"`
-	Provider string         `json:"provider"`
-	Year     string         `json:"year,omitempty"`
-	Plot     string         `json:"plot,omitempty"`
-	Genre    string         `json:"genre,omitempty"`
-	Episodes []MediaEpisode `json:"episodes,omitempty"`
+	ID        string         `json:"id"`
+	Title     string         `json:"title"`
+	Provider  string         `json:"provider"`
+	Year      string         `json:"year,omitempty"`
+	Plot      string         `json:"plot,omitempty"`
+	Genre     string         `json:"genre,omitempty"`
+	PosterURL string         `json:"poster_url,omitempty"`
+	Episodes  []MediaEpisode `json:"episodes,omitempty"`
 }
 
 type StreamSource struct {

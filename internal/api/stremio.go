@@ -732,9 +732,10 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 		cleanID = strings.TrimPrefix(cleanID, "pv_")
 		cleanID = strings.TrimPrefix(cleanID, "dp_")
 		cleanID = strings.TrimPrefix(cleanID, "nf_")
+		cleanID = strings.TrimPrefix(cleanID, "mx_")
 
 		var details *core.MediaDetails
-		provCandidateKeys := []string{"desktop_hs", "desktop_nf", "desktop_pv", "desktop_dp", "hs", "nf", "pv"}
+		provCandidateKeys := []string{"desktop_hs", "desktop_nf", "desktop_pv", "desktop_dp", "desktop_mx", "hs", "nf", "pv", "mx"}
 		for _, provName := range provCandidateKeys {
 			if prov := s.providers[provName]; prov != nil {
 				d, err := prov.GetDetails(ctx, cleanID)
@@ -756,12 +757,18 @@ func (s *Server) HandleStremioMeta(w http.ResponseWriter, r *http.Request) {
 			} else if mtype == "series" && len(details.Episodes) == 0 {
 				resolvedType = "movie"
 			}
+			poster := fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID)
+			background := fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID)
+			if details.PosterURL != "" {
+				poster = details.PosterURL
+				background = details.PosterURL
+			}
 			metaObj := map[string]any{
 				"id":          id,
 				"type":        resolvedType,
 				"name":        details.Title,
-				"poster":      fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID),
-				"background":  fmt.Sprintf("https://imgcdn.kim/poster/v/%s.jpg", cleanID),
+				"poster":      poster,
+				"background":  background,
 				"description": details.Plot,
 				"releaseInfo": details.Year,
 			}
