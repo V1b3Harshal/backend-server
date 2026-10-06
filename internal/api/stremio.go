@@ -1111,6 +1111,10 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
+				if key == "desktop_mx" || key == "mx" {
+					fmt.Printf("[Stremio] MXPlayer search for '%s': found %d items, resolved %d streams\n", targetMeta.Title, len(items), len(provStreams))
+				}
+
 				if len(provStreams) > 0 {
 					resChan <- provResult{provKey: key, streams: provStreams}
 				}

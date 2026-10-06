@@ -149,19 +149,39 @@ func NewMXPlayerProvider(httpClient, directClient *http.Client, customBaseURL, c
 	}
 }
 
-func (p *MXPlayerProvider) doWithFallback(req *http.Request) (*http.Response, error) {
-	// 1. Direct fetch first (MXPlayer requires clean residential/direct IP, cloud proxies often 403)
-	if p.directClient != nil {
-		resp, err := p.directClient.Do(req)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			return resp, nil
+func (p *MXPlayerProvider) executeRequest(ctx context.Context, method, reqURL string, bodyBytes []byte) (*http.Response, error) {
+	newReq := func() (*http.Request, error) {
+		var bodyReader io.Reader
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
 		}
-		if resp != nil {
-			resp.Body.Close()
+		req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
+		if err != nil {
+			return nil, err
+		}
+		p.setMXHeaders(req, len(bodyBytes) > 0)
+		return req, nil
+	}
+
+	// 1. Direct fetch first (MXPlayer requires clean direct/residential IP, cloud proxies often 403)
+	if p.directClient != nil {
+		req, err := newReq()
+		if err == nil {
+			resp, err := p.directClient.Do(req)
+			if err == nil && resp.StatusCode == http.StatusOK {
+				return resp, nil
+			}
+			if resp != nil {
+				resp.Body.Close()
+			}
 		}
 	}
 
 	// 2. Fallback to client pool
+	req, err := newReq()
+	if err != nil {
+		return nil, err
+	}
 	return p.client.Do(req)
 }
 
@@ -200,13 +220,7 @@ func (p *MXPlayerProvider) Search(ctx context.Context, query string) ([]core.Sea
 	searchURL := fmt.Sprintf("%s/search/resultv2?query=%s&device-density=2&platform=com.mxplay.desktop&content-languages=hi,en",
 		p.apiURL, url.QueryEscape(cleanQuery))
 
-	req, err := http.NewRequestWithContext(ctx, "POST", searchURL, bytes.NewBuffer([]byte("{}")))
-	if err != nil {
-		return nil, err
-	}
-	p.setMXHeaders(req, true)
-
-	resp, err := p.doWithFallback(req)
+	resp, err := p.executeRequest(ctx, "POST", searchURL, []byte("{}"))
 	if err != nil {
 		return nil, fmt.Errorf("mxplayer search request failed: %w", err)
 	}
@@ -375,13 +389,7 @@ func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, err
 			feedURL += fmt.Sprintf("&genreFilterIds=%s", shelf.genreID)
 		}
 
-		req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
-		if err != nil {
-			continue
-		}
-		p.setMXHeaders(req, false)
-
-		resp, err := p.doWithFallback(req)
+		resp, err := p.executeRequest(ctx, "GET", feedURL, nil)
 		if err != nil {
 			continue
 		}
@@ -460,13 +468,7 @@ func (p *MXPlayerProvider) BrowseShelf(ctx context.Context, shelfKey string) ([]
 		feedURL += fmt.Sprintf("&genreFilterIds=%s", genreID)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	p.setMXHeaders(req, false)
-
-	resp, err := p.doWithFallback(req)
+	resp, err := p.executeRequest(ctx, "GET", feedURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -512,30 +514,26 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 
 	// 1. First query direct collection API for showID: /detail/collection?type=tvshow&id={showID}
 	colURL := fmt.Sprintf("%s/detail/collection?type=tvshow&id=%s", p.apiURL, showID)
-	reqCol, err := http.NewRequestWithContext(ctx, "GET", colURL, nil)
-	if err == nil {
-		p.setMXHeaders(reqCol, false)
-		if respCol, err := p.doWithFallback(reqCol); err == nil {
-			bodyCol, _ := io.ReadAll(respCol.Body)
-			respCol.Body.Close()
+	if respCol, err := p.executeRequest(ctx, "GET", colURL, nil); err == nil {
+		bodyCol, _ := io.ReadAll(respCol.Body)
+		respCol.Body.Close()
 
-			var cResp struct {
-				Tabs []struct {
-					Type       string `json:"type"`
-					Containers []struct {
-						ID   string `json:"id"`
-						Type string `json:"type"`
-					} `json:"containers"`
-				} `json:"tabs"`
-			}
-			if err := json.Unmarshal(bodyCol, &cResp); err == nil {
-				for _, tab := range cResp.Tabs {
-					if strings.Contains(tab.Type, "episodes") {
-						for _, cont := range tab.Containers {
-							if cont.ID != "" && !seenSeasons[cont.ID] {
-								seenSeasons[cont.ID] = true
-								seasonIDs = append(seasonIDs, cont.ID)
-							}
+		var cResp struct {
+			Tabs []struct {
+				Type       string `json:"type"`
+				Containers []struct {
+					ID   string `json:"id"`
+					Type string `json:"type"`
+				} `json:"containers"`
+			} `json:"tabs"`
+		}
+		if err := json.Unmarshal(bodyCol, &cResp); err == nil {
+			for _, tab := range cResp.Tabs {
+				if strings.Contains(tab.Type, "episodes") {
+					for _, cont := range tab.Containers {
+						if cont.ID != "" && !seenSeasons[cont.ID] {
+							seenSeasons[cont.ID] = true
+							seasonIDs = append(seasonIDs, cont.ID)
 						}
 					}
 				}
@@ -546,33 +544,28 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 	// 2. Fetch shareURL web page if no seasons found yet
 	if len(seasonIDs) == 0 && shareURL != "" {
 		webURL := p.baseURL + "/" + strings.TrimPrefix(shareURL, "/")
-		req, err := http.NewRequestWithContext(ctx, "GET", webURL, nil)
-		if err == nil {
-			p.setMXHeaders(req, false)
-			resp, err := p.doWithFallback(req)
-			if err == nil {
-				body, _ := io.ReadAll(resp.Body)
-				resp.Body.Close()
-				bodyStr := string(body)
+		if resp, err := p.executeRequest(ctx, "GET", webURL, nil); err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			bodyStr := string(body)
 
-				matches := seasonAPIRegex.FindAllStringSubmatch(bodyStr, -1)
-				for _, m := range matches {
-					if len(m) >= 2 && !seenSeasons[m[1]] {
-						seenSeasons[m[1]] = true
-						seasonIDs = append(seasonIDs, m[1])
-					}
+			matches := seasonAPIRegex.FindAllStringSubmatch(bodyStr, -1)
+			for _, m := range matches {
+				if len(m) >= 2 && !seenSeasons[m[1]] {
+					seenSeasons[m[1]] = true
+					seasonIDs = append(seasonIDs, m[1])
 				}
+			}
 
-				objMatches := seasonObjRegex.FindAllStringSubmatch(bodyStr, -1)
-				for _, m := range objMatches {
-					idVal := m[1]
-					if idVal == "" && len(m) >= 3 {
-						idVal = m[2]
-					}
-					if idVal != "" && !seenSeasons[idVal] {
-						seenSeasons[idVal] = true
-						seasonIDs = append(seasonIDs, idVal)
-					}
+			objMatches := seasonObjRegex.FindAllStringSubmatch(bodyStr, -1)
+			for _, m := range objMatches {
+				idVal := m[1]
+				if idVal == "" && len(m) >= 3 {
+					idVal = m[2]
+				}
+				if idVal != "" && !seenSeasons[idVal] {
+					seenSeasons[idVal] = true
+					seasonIDs = append(seasonIDs, idVal)
 				}
 			}
 		}
@@ -587,13 +580,7 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 	for sIdx, sID := range seasonIDs {
 		seasonNum := sIdx + 1
 		epURL := fmt.Sprintf("%s/detail/tab/tvshowepisodes?type=season&id=%s", p.apiURL, sID)
-		req, err := http.NewRequestWithContext(ctx, "GET", epURL, nil)
-		if err != nil {
-			continue
-		}
-		p.setMXHeaders(req, false)
-
-		resp, err := p.doWithFallback(req)
+		resp, err := p.executeRequest(ctx, "GET", epURL, nil)
 		if err != nil {
 			continue
 		}
@@ -632,33 +619,23 @@ func (p *MXPlayerProvider) fetchSeriesEpisodes(ctx context.Context, showID, shar
 func (p *MXPlayerProvider) fetchBrowseItem(ctx context.Context, id string) (*mxItem, error) {
 	// Try movie first (type=1)
 	itemURL := fmt.Sprintf("%s/detail/browseItem?type=1&id=%s", p.apiURL, id)
-	req, err := http.NewRequestWithContext(ctx, "GET", itemURL, nil)
-	if err == nil {
-		p.setMXHeaders(req, false)
-		resp, err := p.doWithFallback(req)
-		if err == nil {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			var bResp mxBrowseItemResponse
-			if err := json.Unmarshal(body, &bResp); err == nil && len(bResp.Items) > 0 {
-				return &bResp.Items[0], nil
-			}
+	if resp, err := p.executeRequest(ctx, "GET", itemURL, nil); err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var bResp mxBrowseItemResponse
+		if err := json.Unmarshal(body, &bResp); err == nil && len(bResp.Items) > 0 {
+			return &bResp.Items[0], nil
 		}
 	}
 
 	// Try series (type=2)
 	seriesURL := fmt.Sprintf("%s/detail/browseItem?type=2&id=%s", p.apiURL, id)
-	req2, err := http.NewRequestWithContext(ctx, "GET", seriesURL, nil)
-	if err == nil {
-		p.setMXHeaders(req2, false)
-		resp2, err := p.doWithFallback(req2)
-		if err == nil {
-			body2, _ := io.ReadAll(resp2.Body)
-			resp2.Body.Close()
-			var bResp2 mxBrowseItemResponse
-			if err := json.Unmarshal(body2, &bResp2); err == nil && len(bResp2.Items) > 0 {
-				return &bResp2.Items[0], nil
-			}
+	if resp2, err := p.executeRequest(ctx, "GET", seriesURL, nil); err == nil {
+		body2, _ := io.ReadAll(resp2.Body)
+		resp2.Body.Close()
+		var bResp2 mxBrowseItemResponse
+		if err := json.Unmarshal(body2, &bResp2); err == nil && len(bResp2.Items) > 0 {
+			return &bResp2.Items[0], nil
 		}
 	}
 
