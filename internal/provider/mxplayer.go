@@ -150,21 +150,19 @@ func NewMXPlayerProvider(httpClient, directClient *http.Client, customBaseURL, c
 }
 
 func (p *MXPlayerProvider) doWithFallback(req *http.Request) (*http.Response, error) {
-	resp, err := p.client.Do(req)
-	if err == nil && resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusBadGateway {
-		return resp, nil
-	}
-
-	// If proxied client got 403 Forbidden or failed, retry with direct client
-	if p.directClient != nil && p.directClient != p.client {
+	// 1. Direct fetch first (MXPlayer requires clean residential/direct IP, cloud proxies often 403)
+	if p.directClient != nil {
+		resp, err := p.directClient.Do(req)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
 		if resp != nil {
 			resp.Body.Close()
 		}
-		// Clone request body if needed or replay request
-		return p.directClient.Do(req)
 	}
 
-	return resp, err
+	// 2. Fallback to client pool
+	return p.client.Do(req)
 }
 
 func (p *MXPlayerProvider) setMXHeaders(req *http.Request, isPost bool) {
