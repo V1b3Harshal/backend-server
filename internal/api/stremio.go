@@ -1114,7 +1114,7 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 				for _, src := range res.Sources {
 					streams = append(streams, StremioStream{
 						Name:  fmt.Sprintf("%s • %s", provDisplayName, src.Quality),
-						Title: fmt.Sprintf("⚡ %s • %s\n%s • CloudFront Direct CDN", provDisplayName, src.Quality, title),
+						Title: fmt.Sprintf("⚡ %s • %s\n%s • High Speed Direct CDN", provDisplayName, src.Quality, title),
 						URL:   src.URL,
 						BehaviorHints: map[string]any{
 							"notWebReady": false,

@@ -14,6 +14,10 @@ type Config struct {
 	DebugUpstream  bool
 	OriginSecret   string
 	TMDBKey        string
+	MXBaseURL      string
+	MXApiURL       string
+	MXCdnURL       string
+	MXImgURL       string
 }
 
 func Load() *Config {
@@ -68,6 +72,11 @@ func Load() *Config {
 		tmdbKey = os.Getenv("TMDB_API_KEY")
 	}
 
+	mxBaseURL := os.Getenv("MXPLAYER_BASE_URL")
+	mxApiURL := os.Getenv("MXPLAYER_API_URL")
+	mxCdnURL := os.Getenv("MXPLAYER_CDN_URL")
+	mxImgURL := os.Getenv("MXPLAYER_IMG_URL")
+
 	return &Config{
 		Port:           port,
 		MainURL:        mainURL,
@@ -77,5 +86,9 @@ func Load() *Config {
 		DebugUpstream:  debugUpstream,
 		OriginSecret:   originSecret,
 		TMDBKey:        tmdbKey,
+		MXBaseURL:      mxBaseURL,
+		MXApiURL:       mxApiURL,
+		MXCdnURL:       mxCdnURL,
+		MXImgURL:       mxImgURL,
 	}
 }

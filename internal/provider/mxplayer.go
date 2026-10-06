@@ -104,19 +104,40 @@ type mxMxplayStream struct {
 	Dash *mxStreamFormat `json:"dash"`
 }
 
-// NewMXPlayerProvider creates a new MXPlayer provider.
-func NewMXPlayerProvider(httpClient *http.Client) *MXPlayerProvider {
+// NewMXPlayerProvider creates a new MXPlayer provider with adaptive configuration.
+func NewMXPlayerProvider(httpClient *http.Client, customBaseURL, customApiURL, customCdnURL, customImgURL string) *MXPlayerProvider {
 	if httpClient == nil {
 		httpClient = &http.Client{
 			Timeout: 20 * time.Second,
 		}
 	}
+
+	baseURL := mxDefaultBaseURL
+	if strings.TrimSpace(customBaseURL) != "" {
+		baseURL = strings.TrimRight(customBaseURL, "/")
+	}
+
+	apiURL := mxDefaultAPIURL
+	if strings.TrimSpace(customApiURL) != "" {
+		apiURL = strings.TrimRight(customApiURL, "/")
+	}
+
+	cdnURL := mxDefaultCDNURL
+	if strings.TrimSpace(customCdnURL) != "" {
+		cdnURL = strings.TrimRight(customCdnURL, "/") + "/"
+	}
+
+	imgURL := mxDefaultImgURL
+	if strings.TrimSpace(customImgURL) != "" {
+		imgURL = strings.TrimRight(customImgURL, "/") + "/"
+	}
+
 	return &MXPlayerProvider{
 		client:  httpClient,
-		baseURL: mxDefaultBaseURL,
-		apiURL:  mxDefaultAPIURL,
-		cdnURL:  mxDefaultCDNURL,
-		imgURL:  mxDefaultImgURL,
+		baseURL: baseURL,
+		apiURL:  apiURL,
+		cdnURL:  cdnURL,
+		imgURL:  imgURL,
 		cache:   make(map[string]*mxCachedItem),
 	}
 }

@@ -9,7 +9,7 @@ import (
 
 func TestMXPlayerProvider_SearchAndResolve(t *testing.T) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	p := NewMXPlayerProvider(client)
+	p := NewMXPlayerProvider(client, "", "", "", "")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
