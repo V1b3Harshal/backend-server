@@ -61,3 +61,15 @@ func TestMXPlayerProvider_SearchAndResolve(t *testing.T) {
 		t.Logf("Feed Section: Title=%s, Items=%d", sec.Title, len(sec.Items))
 	}
 }
+
+func TestResolveStandalone(t *testing.T) {
+	p := NewMXPlayerProvider(nil, nil, "", "", "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := p.Resolve(ctx, "01408e840738c64b487fe4bb6a6715ef", "Thappad")
+	if err != nil {
+		t.Fatalf("Resolve standalone failed: %v", err)
+	}
+	t.Logf("Resolved standalone: %+v", res)
+}

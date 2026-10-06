@@ -319,6 +319,53 @@ func (p *MXPlayerProvider) GetDetails(ctx context.Context, id string) (*core.Med
 	return details, nil
 }
 
+var directCloudFrontRegex = regexp.MustCompile(`https://d3sgzbosmwirao\.cloudfront\.net/[^\s"'\\]+h264_high\.m3u8`)
+var directTitleRegex = regexp.MustCompile(`"name":\[\{"@language":"[^"]*","@value":"([^"]+)"\}\]`)
+
+func (p *MXPlayerProvider) fetchDirectStreamPage(ctx context.Context, id string) (string, string) {
+	endpoints := []string{
+		fmt.Sprintf("%s/detail/movie/%s", p.baseURL, id),
+		fmt.Sprintf("%s/detail/episode/%s", p.baseURL, id),
+		fmt.Sprintf("%s/detail/video/%s", p.baseURL, id),
+		fmt.Sprintf("%s/detail/show/%s", p.baseURL, id),
+	}
+
+	for _, ep := range endpoints {
+		resp, err := p.executeRequest(ctx, "GET", ep, nil)
+		if err != nil {
+			continue
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			continue
+		}
+		bodyStr := string(body)
+		if m := directCloudFrontRegex.FindString(bodyStr); m != "" {
+			docTitle := ""
+			if tm := directTitleRegex.FindStringSubmatch(bodyStr); len(tm) >= 2 {
+				docTitle = tm[1]
+			}
+			return m, docTitle
+		}
+	}
+	return "", ""
+}
+
+func (p *MXPlayerProvider) extractDirectSources(hlsHighURL string) []core.StreamSource {
+	return []core.StreamSource{
+		{
+			Quality: "1080p",
+			URL:     hlsHighURL,
+			Type:    "hls",
+			Headers: map[string]string{
+				"User-Agent": mxDefaultUA,
+				"Referer":    p.baseURL + "/",
+			},
+		},
+	}
+}
+
 // Resolve returns the direct CloudFront CDN stream for the given item ID.
 func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core.ResolveResult, error) {
 	cleanID := strings.TrimPrefix(id, "cnc_")
@@ -336,16 +383,35 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 		}
 	}
 
-	// 2. Fallback: Search by title if available
+	// 2. Direct Web Detail Extraction (fastest & genuine CloudFront HLS source)
+	if streamURL, docTitle := p.fetchDirectStreamPage(ctx, cleanID); streamURL != "" {
+		resTitle := docTitle
+		if resTitle == "" {
+			resTitle = title
+		}
+		sources := p.extractDirectSources(streamURL)
+		if len(sources) > 0 {
+			return p.buildResolveResult(resTitle, sources), nil
+		}
+	}
+
+	// 3. Fallback: Search by title if available
 	if title != "" {
 		items, err := p.Search(ctx, title)
 		if err == nil {
 			for _, item := range items {
-				if item.ID == cleanID || item.ID == id || strings.EqualFold(item.Title, title) {
+				if item.ID == cleanID || item.ID == id || strings.EqualFold(strings.TrimSpace(item.Title), strings.TrimSpace(title)) {
 					if c := p.getCache(item.ID); c != nil && c.Stream != nil {
 						sources := p.extractStreamSources(c.Stream)
 						if len(sources) > 0 {
 							return p.buildResolveResult(c.Title, sources), nil
+						}
+					}
+					// Also try direct web page with item.ID
+					if sURL, _ := p.fetchDirectStreamPage(ctx, item.ID); sURL != "" {
+						sources := p.extractDirectSources(sURL)
+						if len(sources) > 0 {
+							return p.buildResolveResult(item.Title, sources), nil
 						}
 					}
 				}
@@ -353,7 +419,7 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 		}
 	}
 
-	// 3. Fallback: Try direct browseItem API if movie ID
+	// 4. Fallback: Try direct browseItem API if movie ID
 	directItem, err := p.fetchBrowseItem(ctx, cleanID)
 	if err != nil && cleanID != id {
 		directItem, err = p.fetchBrowseItem(ctx, id)
