@@ -101,6 +101,14 @@ func TestStremioManifestAndCatalogs(t *testing.T) {
 	}
 	t.Logf("mx_shows series catalog returned %d metas", len(mxResp.Metas))
 
+	mxMoviesReq := httptest.NewRequest("GET", "/catalog/movie/mx_movies.json", nil)
+	mxMoviesW := httptest.NewRecorder()
+	s.HandleStremioCatalog(mxMoviesW, mxMoviesReq)
+	var mxMoviesResp StremioCatalogResponse
+	if err := json.Unmarshal(mxMoviesW.Body.Bytes(), &mxMoviesResp); err == nil {
+		t.Logf("mx_movies catalog returned %d metas", len(mxMoviesResp.Metas))
+	}
+
 	// 6. Test Stream resolution for Thappad on MXPlayer
 	streamReq := httptest.NewRequest("GET", "/stream/movie/tt10964430.json", nil)
 	streamW := httptest.NewRecorder()

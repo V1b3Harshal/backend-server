@@ -104,6 +104,77 @@ const CURATED_ANIME_SERIES = [
   { id: 'tt11958344', type: 'series', name: 'Bleach: Thousand-Year Blood War', poster: 'https://images.metahub.space/poster/medium/tt11958344/img', releaseInfo: '2022–', imdbRating: '9.0', genres: ['Anime', 'Action', 'Fantasy'] },
 ];
 
+async function getMXCatalogFromEdge(catalogId: string, mediaType: string): Promise<StremioCatalogResponse | null> {
+  let tabId = '7694f56f59238654b3a6303885f9166f'; // Shows tab
+  if (catalogId === 'mx_movies' || mediaType === 'movie') {
+    tabId = '08f8fce450d1ecf00efa820f611cf57b'; // Movies tab
+  }
+
+  const tabUrl = `https://api.mxplayer.in/v1/web/home/tab/${tabId}?device-density=2&platform=com.mxplay.desktop&content-languages=hi,en`;
+  try {
+    const resp = await fetch(tabUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Referer': 'https://www.mxplayer.in/',
+      },
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json() as any;
+    const sections = data?.sections || [];
+    const metas: StremioMeta[] = [];
+    const seen = new Set<string>();
+
+    for (const sec of sections) {
+      const secName = (sec.name || sec.title || '').toLowerCase();
+      if (catalogId === 'mx_thrillers' && !secName.includes('twist') && !secName.includes('thrill') && !secName.includes('gems')) {
+        continue;
+      }
+
+      for (const item of (sec.items || [])) {
+        if (!item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+
+        let poster = '';
+        if (Array.isArray(item.imageInfo)) {
+          for (const img of item.imageInfo) {
+            if ((img.type === 'portrait_large' || img.type === 'portrait' || (img.url && img.url.includes('2x3'))) && img.url) {
+              poster = img.url.startsWith('http') ? img.url : `https://qqcdnpictest.mxplay.com/${img.url.replace(/^\//, '')}`;
+              break;
+            }
+          }
+          if (!poster) {
+            for (const img of item.imageInfo) {
+              if (img.url) {
+                poster = img.url.startsWith('http') ? img.url : `https://qqcdnpictest.mxplay.com/${img.url.replace(/^\//, '')}`;
+                break;
+              }
+            }
+          }
+        }
+
+        const isSeries = item.type === 'tvshow' || item.type === 'series' || catalogId !== 'mx_movies';
+        metas.push({
+          id: `cnc_${item.id}`,
+          type: isSeries ? 'series' : 'movie',
+          name: item.title,
+          poster: poster || undefined,
+          description: item.description || item.title,
+        });
+
+        if (metas.length >= 24) break;
+      }
+      if (metas.length >= 24) break;
+    }
+
+    if (metas.length > 0) {
+      return { metas };
+    }
+  } catch (e) {
+    // fallback
+  }
+  return null;
+}
+
 /**
  * GET /catalog/:type/:id and /catalog/:type/:id/:extra
  * Stremio catalog listings (Provider feeds, Curated Hubs + Cinemeta & IMDb)
@@ -141,8 +212,24 @@ const handleCatalog = async (c: any) => {
     }
   }
 
-  // 1. If provider-specific or curated hub catalog, query origin service directly
-  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs', 'mxplayer', 'mx', 'mx_shows', 'mx_thrillers', 'mx_movies', 'anime', 'bollywood', 'korean', 'action'];
+  // 1. If MXPlayer catalog, fetch curated shelf directly at edge
+  if (['mx_shows', 'mx_thrillers', 'mx_movies', 'mxplayer', 'mx'].includes(id)) {
+    const mxCat = await getMXCatalogFromEdge(id, type);
+    if (mxCat && mxCat.metas.length > 0) {
+      if (c.env.CACHE) {
+        c.executionCtx?.waitUntil(
+          c.env.CACHE.put(cacheKey, JSON.stringify(mxCat), { expirationTtl: 3600 })
+        );
+      }
+      c.header('Content-Type', 'application/json; charset=utf-8');
+      c.header('Access-Control-Allow-Origin', '*');
+      c.header('Cache-Control', 'public, max-age=3600');
+      return c.json(mxCat);
+    }
+  }
+
+  // 1b. If provider-specific or curated hub catalog, query origin service directly
+  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs', 'anime', 'bollywood', 'korean', 'action'];
   if (providerCatalogs.includes(id)) {
     const catalog = await origin.getCatalog(type, id, extra);
     if (catalog && catalog.metas && catalog.metas.length > 0) {

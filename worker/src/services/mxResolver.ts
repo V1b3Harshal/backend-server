@@ -73,14 +73,16 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
   // 2. If no stream yet and we have a title, search MXPlayer web API
   if (!streamUrl && resolvedTitle) {
     try {
-      const searchUrl = `https://api.mxplayer.in/v1/web/search/result?query=${encodeURIComponent(resolvedTitle)}&filter=all`;
+      const searchUrl = `https://api.mxplayer.in/v1/web/search/resultv2?query=${encodeURIComponent(resolvedTitle)}&device-density=2&platform=com.mxplay.desktop&content-languages=hi,en`;
       const searchResp = await fetch(searchUrl, {
-        method: 'GET',
+        method: 'POST',
         headers: {
           'User-Agent': MX_USER_AGENT,
           'Referer': 'https://www.mxplayer.in/',
+          'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
+        body: '{}',
       });
 
       if (searchResp.ok) {
@@ -95,43 +97,37 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
             if (isMatch) {
               if (item.title) resolvedTitle = item.title;
 
-              // A. Try direct detail page using item.id
-              if (item.id) {
-                const itemDetail = await fetchStreamFromDetailPage(item.id);
-                if (itemDetail.url) {
-                  streamUrl = itemDetail.url;
-                  break;
-                }
-              }
-
-              // B. Try item stream object or videoHash
+              // A. Try item stream object
               const hls = item.stream?.thirdParty?.hlsUrl || item.stream?.hls?.high || item.stream?.mxplay?.hls?.high;
               if (hls) {
                 streamUrl = hls.startsWith('http') ? hls : `https://d3sgzbosmwirao.cloudfront.net/${hls.replace(/^\//, '')}`;
-              } else if (item.videoHash) {
+              } else if (item.videoHash && typeof item.videoHash === 'string' && item.videoHash.length === 64) {
                 streamUrl = `https://d3sgzbosmwirao.cloudfront.net/video/${item.videoHash}/4/hls/h264_high.m3u8`;
-              } else if (item.shareUrl) {
-                try {
-                  const sharePageUrl = `https://www.mxplayer.in${item.shareUrl.startsWith('/') ? '' : '/'}${item.shareUrl}`;
-                  const spResp = await fetch(sharePageUrl, {
-                    headers: {
-                      'User-Agent': MX_USER_AGENT,
-                      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                      'Referer': 'https://www.mxplayer.in/',
-                      'X-Forwarded-For': '49.36.128.1',
-                      'X-Real-IP': '49.36.128.1',
-                      'CF-IPCountry': 'IN',
-                    },
-                  });
-                  if (spResp.ok) {
-                    const spHtml = await spResp.text();
-                    const spUrl = extractCloudFrontHls(spHtml);
-                    if (spUrl) {
-                      streamUrl = spUrl;
-                    }
+              } else {
+                // B. Extract 64-char videoHash from gifVideoUrl or gifVideoUrlInfo
+                const gifUrl = item.gifVideoUrl?.['16x9'] || item.gifVideoUrl?.['2x3'] || item.gifVideoUrlInfo?.[0]?.url;
+                if (gifUrl) {
+                  const hashMatch = String(gifUrl).match(/video\/([0-9a-f]{64})\//i);
+                  if (hashMatch) {
+                    streamUrl = `https://d3sgzbosmwirao.cloudfront.net/video/${hashMatch[1]}/4/hls/h264_high.m3u8`;
                   }
-                } catch {
-                  // ignore
+                }
+
+                // C. Fallback: Search anywhere in item serialization for 64-char videoHash
+                if (!streamUrl) {
+                  const rawItemJson = JSON.stringify(item);
+                  const anyHashMatch = rawItemJson.match(/video\/([0-9a-f]{64})\//i);
+                  if (anyHashMatch) {
+                    streamUrl = `https://d3sgzbosmwirao.cloudfront.net/video/${anyHashMatch[1]}/4/hls/h264_high.m3u8`;
+                  }
+                }
+              }
+
+              // D. Direct detail page fallback
+              if (!streamUrl && item.id) {
+                const itemDetail = await fetchStreamFromDetailPage(item.id);
+                if (itemDetail.url) {
+                  streamUrl = itemDetail.url;
                 }
               }
 
@@ -182,6 +178,7 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
     {
       name: 'HPrime [MX Player] • 1080p',
       title: `⚡ HPrime [MX Player] • 1080p\n${displayTitle} • Full HD • Direct CDN`,
+      description: '1080p Full HD • CloudFront Direct CDN • Multi-Audio',
       url: p1080Url,
       sourceName: 'MXPlayer CDN',
       group: providerGroup,
@@ -196,6 +193,7 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
     {
       name: 'HPrime [MX Player] • 720p',
       title: `⚡ HPrime [MX Player] • 720p\n${displayTitle} • HD • Fast CDN`,
+      description: '720p HD • CloudFront Direct CDN • Multi-Audio',
       url: p720Url,
       sourceName: 'MXPlayer CDN',
       group: providerGroup,
@@ -210,6 +208,7 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
     {
       name: 'HPrime [MX Player] • 480p',
       title: `⚡ HPrime [MX Player] • 480p\n${displayTitle} • SD • Mobile Saver`,
+      description: '480p SD • CloudFront Direct CDN • Mobile Optimized',
       url: p480Url,
       sourceName: 'MXPlayer CDN',
       group: providerGroup,
@@ -222,8 +221,9 @@ export async function resolveMXEdgeStreams(type: string, id: string, title?: str
       subtitles: subtitles,
     },
     {
-      name: 'HPrime [MX Player] • Auto (Adaptive)',
+      name: 'HPrime [MX Player] • Auto (Multi-Bitrate)',
       title: `⚡ HPrime [MX Player] • Auto\n${displayTitle} • Multi-Bitrate Master HLS`,
+      description: 'Auto Adaptive • CloudFront Direct CDN • Master HLS',
       url: autoUrl,
       sourceName: 'MXPlayer CDN',
       group: providerGroup,
