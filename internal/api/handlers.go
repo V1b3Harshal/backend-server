@@ -161,7 +161,7 @@ func (s *Server) HandleHealth(w http.ResponseWriter, r *http.Request) {
 
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"status":    "healthy",
-		"version":   "v1.2.1-mx-direct-hls",
+		"version":   "v1.2.2-diag",
 		"timestamp": time.Now().Unix(),
 		"providers": provList,
 	})

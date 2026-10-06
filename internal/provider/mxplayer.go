@@ -371,6 +371,8 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	cleanID := strings.TrimPrefix(id, "cnc_")
 	cleanID = strings.TrimPrefix(cleanID, "mx_")
 
+	var debugInfo []string
+
 	// 1. Check local cache
 	cached := p.getCache(cleanID)
 	if cached == nil {
@@ -381,10 +383,14 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 		if len(sources) > 0 {
 			return p.buildResolveResult(cached.Title, sources), nil
 		}
+		debugInfo = append(debugInfo, "cache_hit_but_no_sources")
+	} else {
+		debugInfo = append(debugInfo, "cache_miss")
 	}
 
 	// 2. Direct Web Detail Extraction (fastest & genuine CloudFront HLS source)
-	if streamURL, docTitle := p.fetchDirectStreamPage(ctx, cleanID); streamURL != "" {
+	streamURL, docTitle := p.fetchDirectStreamPage(ctx, cleanID)
+	if streamURL != "" {
 		resTitle := docTitle
 		if resTitle == "" {
 			resTitle = title
@@ -393,19 +399,33 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 		if len(sources) > 0 {
 			return p.buildResolveResult(resTitle, sources), nil
 		}
+		debugInfo = append(debugInfo, "direct_web_hit_but_sources_empty")
+	} else {
+		debugInfo = append(debugInfo, "direct_web_miss")
 	}
 
 	// 3. Fallback: Search by title if available
 	if title != "" {
 		items, err := p.Search(ctx, title)
-		if err == nil {
+		if err != nil {
+			debugInfo = append(debugInfo, fmt.Sprintf("search_err:%v", err))
+		} else {
+			debugInfo = append(debugInfo, fmt.Sprintf("search_items_count:%d", len(items)))
 			for _, item := range items {
 				if item.ID == cleanID || item.ID == id || strings.EqualFold(strings.TrimSpace(item.Title), strings.TrimSpace(title)) {
-					if c := p.getCache(item.ID); c != nil && c.Stream != nil {
-						sources := p.extractStreamSources(c.Stream)
-						if len(sources) > 0 {
-							return p.buildResolveResult(c.Title, sources), nil
+					c := p.getCache(item.ID)
+					if c != nil {
+						if c.Stream != nil {
+							sources := p.extractStreamSources(c.Stream)
+							if len(sources) > 0 {
+								return p.buildResolveResult(c.Title, sources), nil
+							}
+							debugInfo = append(debugInfo, fmt.Sprintf("item_%s_extract_sources_0", item.ID))
+						} else {
+							debugInfo = append(debugInfo, fmt.Sprintf("item_%s_stream_nil", item.ID))
 						}
+					} else {
+						debugInfo = append(debugInfo, fmt.Sprintf("item_%s_cache_nil", item.ID))
 					}
 					// Also try direct web page with item.ID
 					if sURL, _ := p.fetchDirectStreamPage(ctx, item.ID); sURL != "" {
@@ -417,6 +437,8 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 				}
 			}
 		}
+	} else {
+		debugInfo = append(debugInfo, "title_empty")
 	}
 
 	// 4. Fallback: Try direct browseItem API if movie ID
@@ -430,9 +452,12 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 		if len(sources) > 0 {
 			return p.buildResolveResult(directItem.Title, sources), nil
 		}
+		debugInfo = append(debugInfo, "browse_item_sources_0")
+	} else {
+		debugInfo = append(debugInfo, fmt.Sprintf("browse_item_err:%v", err))
 	}
 
-	return nil, fmt.Errorf("no streams found on mxplayer for id '%s' title '%s'", id, title)
+	return nil, fmt.Errorf("no streams found on mxplayer for id '%s' title '%s' [diag: %s]", id, title, strings.Join(debugInfo, ", "))
 }
 
 // GetFeed returns dynamic home catalog shelves from MXPlayer.
