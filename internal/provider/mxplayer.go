@@ -71,6 +71,7 @@ type mxItem struct {
 	Description string        `json:"description"`
 	Sequence    int           `json:"sequence"`
 	ShareURL    string        `json:"shareUrl"`
+	VideoHash   string        `json:"videoHash"`
 	ImageInfo   []mxImageInfo `json:"imageInfo"`
 	Stream      *mxStream     `json:"stream"`
 }
@@ -191,6 +192,8 @@ func (p *MXPlayerProvider) setMXHeaders(req *http.Request, isPost bool) {
 	req.Header.Set("Origin", p.baseURL)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8,hi;q=0.7")
+	req.Header.Set("X-Forwarded-For", "49.36.128.1")
+	req.Header.Set("X-Real-IP", "49.36.128.1")
 	req.Header.Set("Sec-Fetch-Dest", "empty")
 	req.Header.Set("Sec-Fetch-Mode", "cors")
 	req.Header.Set("Sec-Fetch-Site", "same-site")
@@ -322,17 +325,44 @@ func (p *MXPlayerProvider) GetDetails(ctx context.Context, id string) (*core.Med
 var directCloudFrontRegex = regexp.MustCompile(`https://d3sgzbosmwirao\.cloudfront\.net/[^\s"'\\]+h264_high\.m3u8`)
 var directTitleRegex = regexp.MustCompile(`"name":\[\{"@language":"[^"]*","@value":"([^"]+)"\}\]`)
 
-func (p *MXPlayerProvider) fetchDirectStreamPage(ctx context.Context, id string) (string, string) {
-	endpoints := []string{
+func (p *MXPlayerProvider) fetchDirectStreamPage(ctx context.Context, id, shareURL string) (string, string) {
+	var endpoints []string
+	if shareURL != "" {
+		endpoints = append(endpoints, fmt.Sprintf("%s/%s", p.baseURL, strings.TrimPrefix(shareURL, "/")))
+	}
+	endpoints = append(endpoints,
 		fmt.Sprintf("%s/detail/movie/%s", p.baseURL, id),
 		fmt.Sprintf("%s/detail/episode/%s", p.baseURL, id),
 		fmt.Sprintf("%s/detail/video/%s", p.baseURL, id),
 		fmt.Sprintf("%s/detail/show/%s", p.baseURL, id),
-	}
+	)
 
 	for _, ep := range endpoints {
-		resp, err := p.executeRequest(ctx, "GET", ep, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", ep, nil)
 		if err != nil {
+			continue
+		}
+		p.setMXHeaders(req, false)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+
+		var resp *http.Response
+		if p.directClient != nil {
+			resp, _ = p.directClient.Do(req)
+		}
+		if resp == nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			req2, _ := http.NewRequestWithContext(ctx, "GET", ep, nil)
+			p.setMXHeaders(req2, false)
+			req2.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+			req2.Header.Set("Sec-Fetch-Dest", "document")
+			req2.Header.Set("Sec-Fetch-Mode", "navigate")
+			resp, err = p.client.Do(req2)
+		}
+		if err != nil || resp == nil {
 			continue
 		}
 		body, err := io.ReadAll(resp.Body)
@@ -378,8 +408,8 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	if cached == nil {
 		cached = p.getCache(id)
 	}
-	if cached != nil && cached.Stream != nil {
-		sources := p.extractStreamSources(cached.Stream)
+	if cached != nil {
+		sources := p.extractStreamSources(cached.Stream, cached.VideoHash)
 		if len(sources) > 0 {
 			return p.buildResolveResult(cached.Title, sources), nil
 		}
@@ -389,7 +419,7 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	}
 
 	// 2. Direct Web Detail Extraction (fastest & genuine CloudFront HLS source)
-	streamURL, docTitle := p.fetchDirectStreamPage(ctx, cleanID)
+	streamURL, docTitle := p.fetchDirectStreamPage(ctx, cleanID, "")
 	if streamURL != "" {
 		resTitle := docTitle
 		if resTitle == "" {
@@ -415,23 +445,21 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 				if item.ID == cleanID || item.ID == id || strings.EqualFold(strings.TrimSpace(item.Title), strings.TrimSpace(title)) {
 					c := p.getCache(item.ID)
 					if c != nil {
-						if c.Stream != nil {
-							sources := p.extractStreamSources(c.Stream)
-							if len(sources) > 0 {
-								return p.buildResolveResult(c.Title, sources), nil
-							}
-							debugInfo = append(debugInfo, fmt.Sprintf("item_%s_extract_sources_0", item.ID))
-						} else {
-							debugInfo = append(debugInfo, fmt.Sprintf("item_%s_stream_nil", item.ID))
+						sources := p.extractStreamSources(c.Stream, c.VideoHash)
+						if len(sources) > 0 {
+							return p.buildResolveResult(c.Title, sources), nil
 						}
+						debugInfo = append(debugInfo, fmt.Sprintf("item_%s_sources_0(hash=%s)", item.ID, c.VideoHash))
 					} else {
 						debugInfo = append(debugInfo, fmt.Sprintf("item_%s_cache_nil", item.ID))
 					}
-					// Also try direct web page with item.ID
-					if sURL, _ := p.fetchDirectStreamPage(ctx, item.ID); sURL != "" {
-						sources := p.extractDirectSources(sURL)
-						if len(sources) > 0 {
-							return p.buildResolveResult(item.Title, sources), nil
+					// Also try direct web page with item.ID and item.ShareURL
+					if c != nil && c.ShareURL != "" {
+						if sURL, _ := p.fetchDirectStreamPage(ctx, item.ID, c.ShareURL); sURL != "" {
+							sources := p.extractDirectSources(sURL)
+							if len(sources) > 0 {
+								return p.buildResolveResult(item.Title, sources), nil
+							}
 						}
 					}
 				}
@@ -446,9 +474,9 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	if err != nil && cleanID != id {
 		directItem, err = p.fetchBrowseItem(ctx, id)
 	}
-	if err == nil && directItem != nil && directItem.Stream != nil {
+	if err == nil && directItem != nil {
 		p.putCache(directItem.ID, directItem, 30*time.Minute)
-		sources := p.extractStreamSources(directItem.Stream)
+		sources := p.extractStreamSources(directItem.Stream, directItem.VideoHash)
 		if len(sources) > 0 {
 			return p.buildResolveResult(directItem.Title, sources), nil
 		}
@@ -791,10 +819,7 @@ func (p *MXPlayerProvider) formatStreamURL(raw string) string {
 	return p.cdnURL + strings.TrimPrefix(raw, "/")
 }
 
-func (p *MXPlayerProvider) extractStreamSources(s *mxStream) []core.StreamSource {
-	if s == nil {
-		return nil
-	}
+func (p *MXPlayerProvider) extractStreamSources(s *mxStream, videoHash string) []core.StreamSource {
 	var sources []core.StreamSource
 	addSrc := func(raw, quality string) {
 		u := p.formatStreamURL(raw)
@@ -811,34 +836,41 @@ func (p *MXPlayerProvider) extractStreamSources(s *mxStream) []core.StreamSource
 		}
 	}
 
-	// 1. ThirdParty HLS
-	if s.ThirdParty != nil && s.ThirdParty.HlsURL != "" {
-		addSrc(s.ThirdParty.HlsURL, "1080p")
+	if s != nil {
+		// 1. ThirdParty HLS
+		if s.ThirdParty != nil && s.ThirdParty.HlsURL != "" {
+			addSrc(s.ThirdParty.HlsURL, "1080p")
+		}
+		// 2. Direct HLS
+		if s.Hls != nil {
+			if s.Hls.High != "" {
+				addSrc(s.Hls.High, "1080p")
+			}
+			if s.Hls.Main != "" {
+				addSrc(s.Hls.Main, "720p")
+			}
+			if s.Hls.Base != "" {
+				addSrc(s.Hls.Base, "480p")
+			}
+		}
+		// 3. Mxplay HLS
+		if s.Mxplay != nil && s.Mxplay.Hls != nil {
+			if s.Mxplay.Hls.High != "" {
+				addSrc(s.Mxplay.Hls.High, "1080p")
+			}
+			if s.Mxplay.Hls.Main != "" {
+				addSrc(s.Mxplay.Hls.Main, "720p")
+			}
+		}
+		// 4. Fallback: ThirdParty DASH
+		if len(sources) == 0 && s.ThirdParty != nil && s.ThirdParty.DashURL != "" {
+			addSrc(s.ThirdParty.DashURL, "1080p")
+		}
 	}
-	// 2. Direct HLS
-	if s.Hls != nil {
-		if s.Hls.High != "" {
-			addSrc(s.Hls.High, "1080p")
-		}
-		if s.Hls.Main != "" {
-			addSrc(s.Hls.Main, "720p")
-		}
-		if s.Hls.Base != "" {
-			addSrc(s.Hls.Base, "480p")
-		}
-	}
-	// 3. Mxplay HLS
-	if s.Mxplay != nil && s.Mxplay.Hls != nil {
-		if s.Mxplay.Hls.High != "" {
-			addSrc(s.Mxplay.Hls.High, "1080p")
-		}
-		if s.Mxplay.Hls.Main != "" {
-			addSrc(s.Mxplay.Hls.Main, "720p")
-		}
-	}
-	// 4. Fallback: ThirdParty DASH
-	if len(sources) == 0 && s.ThirdParty != nil && s.ThirdParty.DashURL != "" {
-		addSrc(s.ThirdParty.DashURL, "1080p")
+
+	// 5. If no stream object, but videoHash exists, construct direct CloudFront HLS URL
+	if len(sources) == 0 && videoHash != "" {
+		addSrc(fmt.Sprintf("https://d3sgzbosmwirao.cloudfront.net/video/%s/4/hls/h264_high.m3u8", videoHash), "1080p")
 	}
 
 	return sources
