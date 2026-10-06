@@ -304,21 +304,6 @@ stremioRouter.get('/meta/:type/:id', async (c) => {
   return c.json({ meta: null }, 404);
 });
 
-stremioRouter.get('/test-mx/:title', async (c) => {
-  try {
-    const ep = `https://www.mxplayer.in/detail/movie/01408e840738c64b487fe4bb6a6715ef`;
-    const res = await fetch(ep, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Referer': 'https://www.mxplayer.in/',
-      }
-    });
-    return c.text(await res.text());
-  } catch (e: any) {
-    return c.text(`ERR: ${e.message}\n${e.stack}`);
-  }
-});
-
 /**
  * GET /stream/:type/:id
  * Core stream resolution endpoint
