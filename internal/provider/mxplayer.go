@@ -310,9 +310,9 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	// 1. Check local cache
 	cached := p.getCache(id)
 	if cached != nil && cached.Stream != nil {
-		streamURL := p.extractStreamURL(cached.Stream)
-		if streamURL != "" {
-			return p.buildResolveResult(cached.Title, streamURL), nil
+		sources := p.extractStreamSources(cached.Stream)
+		if len(sources) > 0 {
+			return p.buildResolveResult(cached.Title, sources), nil
 		}
 	}
 
@@ -323,9 +323,9 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 			for _, item := range items {
 				if item.ID == id || strings.EqualFold(item.Title, title) {
 					if c := p.getCache(item.ID); c != nil && c.Stream != nil {
-						streamURL := p.extractStreamURL(c.Stream)
-						if streamURL != "" {
-							return p.buildResolveResult(c.Title, streamURL), nil
+						sources := p.extractStreamSources(c.Stream)
+						if len(sources) > 0 {
+							return p.buildResolveResult(c.Title, sources), nil
 						}
 					}
 				}
@@ -337,9 +337,9 @@ func (p *MXPlayerProvider) Resolve(ctx context.Context, id, title string) (*core
 	directItem, err := p.fetchBrowseItem(ctx, id)
 	if err == nil && directItem != nil && directItem.Stream != nil {
 		p.putCache(directItem.ID, directItem, 30*time.Minute)
-		streamURL := p.extractStreamURL(directItem.Stream)
-		if streamURL != "" {
-			return p.buildResolveResult(directItem.Title, streamURL), nil
+		sources := p.extractStreamSources(directItem.Stream)
+		if len(sources) > 0 {
+			return p.buildResolveResult(directItem.Title, sources), nil
 		}
 	}
 
@@ -423,6 +423,76 @@ func (p *MXPlayerProvider) GetFeed(ctx context.Context) (*core.FeedResponse, err
 		Featured: featured,
 		Sections: sections,
 	}, nil
+}
+
+// BrowseShelf fetches items for a specific shelf/catalog ID.
+// Supports: "mx_shows", "mx_thrillers", "mx_movies"
+func (p *MXPlayerProvider) BrowseShelf(ctx context.Context, shelfKey string) ([]core.SearchItem, error) {
+	genreID := ""
+	itemType := 2
+	switch shelfKey {
+	case "mx_shows", "mxplayer", "mx":
+		genreID = "b413dff55bdad743c577a8bea3b65044"
+		itemType = 2
+	case "mx_thrillers":
+		genreID = "2dd5daf25be5619543524f360c73c3d8"
+		itemType = 2
+	case "mx_movies":
+		genreID = ""
+		itemType = 1
+	default:
+		// Default to shows if unknown
+		genreID = "b413dff55bdad743c577a8bea3b65044"
+		itemType = 2
+	}
+
+	feedURL := fmt.Sprintf("%s/detail/browseItem?&pageNum=1&pageSize=24&isCustomized=true&type=%d", p.apiURL, itemType)
+	if genreID != "" {
+		feedURL += fmt.Sprintf("&genreFilterIds=%s", genreID)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	p.setMXHeaders(req, false)
+
+	resp, err := p.doWithFallback(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	var bResp mxBrowseItemResponse
+	if err := json.Unmarshal(body, &bResp); err != nil {
+		return nil, err
+	}
+
+	var items []core.SearchItem
+	for _, it := range bResp.Items {
+		if it.ID == "" {
+			continue
+		}
+		itemCopy := it
+		p.putCache(it.ID, &itemCopy, 30*time.Minute)
+
+		mediaType := "movie"
+		if it.Type == "tvshow" || it.Type == "series" || itemType == 2 {
+			mediaType = "series"
+		}
+		items = append(items, core.SearchItem{
+			ID:        it.ID,
+			Title:     it.Title,
+			Provider:  p.Name(),
+			Type:      mediaType,
+			PosterURL: p.extractPoster(it.ImageInfo),
+		})
+	}
+	return items, nil
 }
 
 // Internal Helpers
@@ -644,21 +714,64 @@ func (p *MXPlayerProvider) formatStreamURL(raw string) string {
 	return p.cdnURL + strings.TrimPrefix(raw, "/")
 }
 
-func (p *MXPlayerProvider) buildResolveResult(title, streamURL string) *core.ResolveResult {
-	return &core.ResolveResult{
-		Title:    title,
-		Provider: p.Name(),
-		Sources: []core.StreamSource{
-			{
-				Quality: "1080p",
-				URL:     streamURL,
+func (p *MXPlayerProvider) extractStreamSources(s *mxStream) []core.StreamSource {
+	if s == nil {
+		return nil
+	}
+	var sources []core.StreamSource
+	addSrc := func(raw, quality string) {
+		u := p.formatStreamURL(raw)
+		if u != "" {
+			sources = append(sources, core.StreamSource{
+				Quality: quality,
+				URL:     u,
 				Type:    "hls",
 				Headers: map[string]string{
 					"User-Agent": mxDefaultUA,
 					"Referer":    p.baseURL + "/",
 				},
-			},
-		},
+			})
+		}
+	}
+
+	// 1. ThirdParty HLS
+	if s.ThirdParty != nil && s.ThirdParty.HlsURL != "" {
+		addSrc(s.ThirdParty.HlsURL, "1080p")
+	}
+	// 2. Direct HLS
+	if s.Hls != nil {
+		if s.Hls.High != "" {
+			addSrc(s.Hls.High, "1080p")
+		}
+		if s.Hls.Main != "" {
+			addSrc(s.Hls.Main, "720p")
+		}
+		if s.Hls.Base != "" {
+			addSrc(s.Hls.Base, "480p")
+		}
+	}
+	// 3. Mxplay HLS
+	if s.Mxplay != nil && s.Mxplay.Hls != nil {
+		if s.Mxplay.Hls.High != "" {
+			addSrc(s.Mxplay.Hls.High, "1080p")
+		}
+		if s.Mxplay.Hls.Main != "" {
+			addSrc(s.Mxplay.Hls.Main, "720p")
+		}
+	}
+	// 4. Fallback: ThirdParty DASH
+	if len(sources) == 0 && s.ThirdParty != nil && s.ThirdParty.DashURL != "" {
+		addSrc(s.ThirdParty.DashURL, "1080p")
+	}
+
+	return sources
+}
+
+func (p *MXPlayerProvider) buildResolveResult(title string, sources []core.StreamSource) *core.ResolveResult {
+	return &core.ResolveResult{
+		Title:    title,
+		Provider: p.Name(),
+		Sources:  sources,
 	}
 }
 

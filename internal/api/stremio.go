@@ -48,6 +48,7 @@ type StremioStream struct {
 	Name          string            `json:"name"`
 	Title         string            `json:"title"`
 	URL           string            `json:"url"`
+	SourceName    string            `json:"sourceName,omitempty"`
 	BehaviorHints map[string]any    `json:"behaviorHints,omitempty"`
 	Subtitles     []StremioSubtitle `json:"subtitles,omitempty"`
 }
@@ -228,8 +229,29 @@ func (s *Server) HandleStremioManifest(w http.ResponseWriter, r *http.Request) {
 			},
 			{
 				Type:           "series",
-				ID:             "mxplayer",
+				ID:             "mx_shows",
 				Name:           "MX Originals & Web Series",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
+				ExtraSupported: []string{"skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "mx_thrillers",
+				Name:           "MX Crime Thrillers",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
+				ExtraSupported: []string{"skip"},
+			},
+			{
+				Type:           "movie",
+				ID:             "mx_movies",
+				Name:           "MX Bollywood Hits",
+				Extra:          []StremioExtraProperty{{Name: "skip"}},
+				ExtraSupported: []string{"skip"},
+			},
+			{
+				Type:           "series",
+				ID:             "mxplayer",
+				Name:           "MX Originals",
 				Extra:          []StremioExtraProperty{{Name: "skip"}},
 				ExtraSupported: []string{"skip"},
 			},
@@ -268,7 +290,7 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
 
-	// 1. Handle provider-specific catalogs (netflix, prime, hotstar, mxplayer)
+	// 1. Handle provider-specific catalogs (netflix, prime, hotstar, mxplayer, mx_shows, mx_thrillers, mx_movies)
 	provKey := ""
 	switch catalogID {
 	case "netflix", "nf":
@@ -277,7 +299,7 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 		provKey = "desktop_pv"
 	case "hotstar", "hs":
 		provKey = "desktop_hs"
-	case "mxplayer", "mx":
+	case "mxplayer", "mx", "mx_shows", "mx_thrillers", "mx_movies":
 		provKey = "desktop_mx"
 	}
 
@@ -337,37 +359,61 @@ func (s *Server) HandleStremioCatalog(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			} else {
-				feed, err := p.GetFeed(ctx)
-				if err == nil && feed != nil {
-					for _, sec := range feed.Sections {
-						secTitle := strings.ToLower(sec.Title)
-						isSeriesSec := strings.Contains(secTitle, "tv") || strings.Contains(secTitle, "series") || strings.Contains(secTitle, "shows") || strings.Contains(secTitle, "specials")
-						isMovieSec := strings.Contains(secTitle, "movie") || strings.Contains(secTitle, "film")
+				// For MXPlayer sub-shelves, use BrowseShelf if available
+				var shelfItems []core.SearchItem
+				if mxProv, ok := p.(*provider.MXPlayerProvider); ok && (catalogID == "mx_shows" || catalogID == "mx_thrillers" || catalogID == "mx_movies") {
+					shelfItems, _ = mxProv.BrowseShelf(ctx, catalogID)
+				}
 
-						if isMovieCat && isSeriesSec && !isMovieSec {
+				if len(shelfItems) > 0 {
+					for _, item := range shelfItems {
+						if seen[item.ID] {
 							continue
 						}
-						if !isMovieCat && isMovieSec && !isSeriesSec {
-							continue
+						seen[item.ID] = true
+						candidates = append(candidates, candidateItem{
+							id:        item.ID,
+							secTitle:  "MXPlayer",
+							posterURL: item.PosterURL,
+							title:     item.Title,
+						})
+						if len(candidates) >= 30 {
+							break
 						}
+					}
+				} else {
+					feed, err := p.GetFeed(ctx)
+					if err == nil && feed != nil {
+						for _, sec := range feed.Sections {
+							secTitle := strings.ToLower(sec.Title)
+							isSeriesSec := strings.Contains(secTitle, "tv") || strings.Contains(secTitle, "series") || strings.Contains(secTitle, "shows") || strings.Contains(secTitle, "specials")
+							isMovieSec := strings.Contains(secTitle, "movie") || strings.Contains(secTitle, "film")
 
-						for _, item := range sec.Items {
-							if seen[item.ID] {
+							if isMovieCat && isSeriesSec && !isMovieSec {
 								continue
 							}
-							seen[item.ID] = true
-							candidates = append(candidates, candidateItem{
-								id:        item.ID,
-								secTitle:  sec.Title,
-								posterURL: item.PosterURL,
-								title:     item.Title,
-							})
+							if !isMovieCat && isMovieSec && !isSeriesSec {
+								continue
+							}
+
+							for _, item := range sec.Items {
+								if seen[item.ID] {
+									continue
+								}
+								seen[item.ID] = true
+								candidates = append(candidates, candidateItem{
+									id:        item.ID,
+									secTitle:  sec.Title,
+									posterURL: item.PosterURL,
+									title:     item.Title,
+								})
+								if len(candidates) >= 30 {
+									break
+								}
+							}
 							if len(candidates) >= 30 {
 								break
 							}
-						}
-						if len(candidates) >= 30 {
-							break
 						}
 					}
 				}
@@ -992,7 +1038,8 @@ func (s *Server) HandleStremioStream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Search upstream for matching title across providers concurrently
-		provKeys := []string{"desktop_nf", "desktop_pv", "desktop_hs", "desktop_mx"}
+		// desktop_mx provides zero-buffering direct CloudFront CDN streams, so we prioritize it alongside desktop_nf
+		provKeys := []string{"desktop_mx", "desktop_nf", "desktop_pv", "desktop_hs"}
 		type provResult struct {
 			provKey string
 			streams []StremioStream
@@ -1117,15 +1164,20 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 	mobProv := strings.TrimPrefix(provider, "desktop_")
 
 	provDisplayName := "HPrime"
+	sourceName := "HPrime Cloud CDN"
 	switch desktopProv {
 	case "desktop_nf":
 		provDisplayName = "HPrime [Netflix]"
+		sourceName = "Netflix CDN"
 	case "desktop_pv":
 		provDisplayName = "HPrime [Prime]"
+		sourceName = "Prime Video CDN"
 	case "desktop_hs", "desktop_dp":
 		provDisplayName = "HPrime [Hotstar]"
+		sourceName = "Hotstar CDN"
 	case "desktop_mx", "mx", "mxplayer":
 		provDisplayName = "HPrime [MXPlayer]"
+		sourceName = "MXPlayer CDN"
 	}
 
 	// For MXPlayer, resolve direct CloudFront CDN stream
@@ -1135,9 +1187,10 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 			if err == nil && res != nil && len(res.Sources) > 0 {
 				for _, src := range res.Sources {
 					streams = append(streams, StremioStream{
-						Name:  fmt.Sprintf("%s • %s", provDisplayName, src.Quality),
-						Title: fmt.Sprintf("⚡ %s • %s\n%s • High Speed Direct CDN", provDisplayName, src.Quality, title),
-						URL:   src.URL,
+						Name:       fmt.Sprintf("%s • %s", provDisplayName, src.Quality),
+						Title:      fmt.Sprintf("⚡ %s • %s\n%s • High Speed Direct CDN", provDisplayName, src.Quality, title),
+						URL:        src.URL,
+						SourceName: "MXPlayer CDN",
 						BehaviorHints: map[string]any{
 							"notWebReady": false,
 						},
@@ -1171,9 +1224,10 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		}
 
 		streams = append(streams, StremioStream{
-			Name:  fmt.Sprintf("%s • %s", provDisplayName, q),
-			Title: fmt.Sprintf("⚡ %s • %s\n%s • %s", provDisplayName, q, title, desc),
-			URL:   urlQ,
+			Name:       fmt.Sprintf("%s • %s", provDisplayName, q),
+			Title:      fmt.Sprintf("⚡ %s • %s\n%s • %s", provDisplayName, q, title, desc),
+			URL:        urlQ,
+			SourceName: sourceName,
 			BehaviorHints: map[string]any{
 				"notWebReady": false,
 			},
@@ -1194,9 +1248,10 @@ func (s *Server) buildStremioStreamsForID(ctx context.Context, selfBase, id, tit
 		}
 
 		streams = append(streams, StremioStream{
-			Name:  fmt.Sprintf("%s [Mobile] • %s", provDisplayName, q),
-			Title: fmt.Sprintf("📱 %s [Mobile] • %s\n%s • %s", provDisplayName, q, title, desc),
-			URL:   urlQ,
+			Name:       fmt.Sprintf("%s [Mobile] • %s", provDisplayName, q),
+			Title:      fmt.Sprintf("📱 %s [Mobile] • %s\n%s • %s", provDisplayName, q, title, desc),
+			URL:        urlQ,
+			SourceName: sourceName,
 			BehaviorHints: map[string]any{
 				"notWebReady": false,
 			},

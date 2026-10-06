@@ -23,7 +23,10 @@ const MANIFEST: StremioManifest = {
     { type: 'series', id: 'hotstar', name: 'Hotstar & Disney Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'movie', id: 'anime', name: 'Anime Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'series', id: 'anime', name: 'Anime Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
-    { type: 'series', id: 'mxplayer', name: 'MX Originals & Web Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'mx_shows', name: 'MX Originals & Web Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'mx_thrillers', name: 'MX Crime Thrillers', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'movie', id: 'mx_movies', name: 'MX Bollywood Hits', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
+    { type: 'series', id: 'mxplayer', name: 'MX Originals', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'movie', id: 'bollywood', name: 'Bollywood Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'series', id: 'bollywood', name: 'Bollywood Series', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
     { type: 'movie', id: 'korean', name: 'K-Drama Movies', extra: [{ name: 'skip' }], extraSupported: ['skip'] },
@@ -139,7 +142,7 @@ const handleCatalog = async (c: any) => {
   }
 
   // 1. If provider-specific or curated hub catalog, query origin service directly
-  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs', 'mxplayer', 'mx', 'anime', 'bollywood', 'korean', 'action'];
+  const providerCatalogs = ['netflix', 'prime', 'hotstar', 'nf', 'pv', 'hs', 'mxplayer', 'mx', 'mx_shows', 'mx_thrillers', 'mx_movies', 'anime', 'bollywood', 'korean', 'action'];
   if (providerCatalogs.includes(id)) {
     const catalog = await origin.getCatalog(type, id, extra);
     if (catalog && catalog.metas && catalog.metas.length > 0) {
